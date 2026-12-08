@@ -84,7 +84,9 @@ fn in_shell() -> Option<web_sys::Window> {
     (!js_sys::Object::is(&top, &w)).then_some(top)
 }
 
-fn shell_message(kind: &str, field: &str, value: &str) -> Option<()> {
+/// Tells the node's shell page (the iframe's parent) something: `title`,
+/// `favicon` (a `data:` or `https:` URL) or `hash`. `None` outside the shell.
+pub fn shell_message(kind: &str, field: &str, value: &str) -> Option<()> {
     let parent = in_shell()?;
     let msg = js_sys::Object::new();
     js_sys::Reflect::set(&msg, &"__freenet_shell__".into(), &true.into()).ok()?;

@@ -94,6 +94,11 @@ test.describe.serial('clover-reader on a local node', () => {
     await signIn();
   });
 
+  test('the shell shows our name and icon in the tab', async () => {
+    await expect(page).toHaveTitle('Clover Reader');
+    await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', /^data:image\/svg\+xml,.*f97316/);
+  });
+
   test('first sign-in creates the private home collection', async () => {
     await go('account');
     await expect(app().getByText('Any node you sign in on with this persona can read them')).toBeVisible();

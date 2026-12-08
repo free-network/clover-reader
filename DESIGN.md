@@ -334,6 +334,10 @@ through a channel into the Dioxus runtime. Items are Markdown drawn by the
 web images and links open outside. Contracts are decoded on the page.
 ponytail: no Web Worker yet; add clover-ui's when a big site stalls the page.
 
+The app tells the node's shell page its tab title ("Clover Reader") and icon (the
+Clover mark on its dark tile, a `data:` SVG), with the shell's
+`{__freenet_shell__, type: "title" | "favicon"}` messages.
+
 Routes live in the URL's `#…`: `all`, `starred`, `s=<source uri>`,
 `c=<collection reference>`, `p=<persona hex>`, `account`, `add`, each with an optional
 `&i=<item>` for the reader.

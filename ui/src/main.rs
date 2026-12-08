@@ -61,6 +61,9 @@ mod app {
     use crate::node::Event;
     use crate::{feeds, identity, local, store, util, views};
 
+    /// The Clover mark on its dark tile (the logo), for the tab.
+    pub const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231b1b1f'/%3E%3Ccircle cx='32' cy='32' r='4.5' fill='%23f97316'/%3E%3Cpath d='M32 20A12 12 0 0 1 44 32M44 32A12 12 0 0 1 32 44M32 44A12 12 0 0 1 20 32M20 32A12 12 0 0 1 32 20M38 10A22 22 0 0 1 54 26M54 38A22 22 0 0 1 38 54M26 54A22 22 0 0 1 10 38M10 26A22 22 0 0 1 26 10' fill='none' stroke='%23f97316' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E";
+
     pub static CONNECTED: GlobalSignal<bool> = Global::new(|| false);
     /// What went wrong, newest last (shown until dismissed).
     pub static PROBLEMS: GlobalSignal<Vec<String>> = Global::new(Vec::new);
@@ -99,6 +102,9 @@ mod app {
                 }
             });
             spawn(identity::start());
+            // the node's shell page shows the tab: give it our name and icon
+            util::shell_message("title", "title", "Clover Reader");
+            util::shell_message("favicon", "href", FAVICON);
         });
 
         // watch what the user's collections reach (home first), and load their sources
@@ -119,6 +125,7 @@ mod app {
 
         rsx! {
             document::Stylesheet { href: asset!("/assets/main.css") }
+            document::Link { rel: "icon", href: FAVICON }
             views::Layout {}
         }
     }
