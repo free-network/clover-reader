@@ -1,0 +1,23 @@
+[package]
+name = "rss-delegate"
+description = "rss-reader delegate: per-app key-value store for the app key, certificate, vault keys and marks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ciborium.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+freenet-stdlib = { workspace = true, optional = true, features = ["contract"] }
+# NOTE: no rand/getrandom: the delegate runtime has no backend
+# (freenet/river#241). The UI generates keys and stores them here.
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["delegate", "freenet-main-delegate"]
+# The delegate itself; the UI uses only the message types (no default features).
+delegate = ["dep:freenet-stdlib"]
+freenet-main-delegate = []

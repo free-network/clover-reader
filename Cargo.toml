@@ -1,0 +1,38 @@
+[workspace]
+members = ["core", "collection-contract", "devices-contract", "delegate"]
+# The UI is wasm-only: build it with `dx`, check it with --target wasm32-unknown-unknown.
+default-members = ["core", "collection-contract", "devices-contract", "delegate"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+ciborium = "0.2.2"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11.15"
+blake3 = "1.5"
+ed25519-dalek = { version = "2", default-features = false }
+# 0.12.x, as clover-extract: an app must hold exactly one stdlib version.
+freenet-stdlib = { version = "0.12.2" }
+viso-auth = { git = "https://github.com/free-network/viso-auth", rev = "4ac34428446a29061fc072ce4194e730bb35641f" }
+rss-core = { path = "core" }
+rss-delegate = { path = "delegate", default-features = false }
+rand = "0.8"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# Contracts and the delegate are stripped: their bytes fix their keys. The UI
+# is not: wasm-bindgen needs its `target_features` section.
+[profile.release.package.rss-collection-contract]
+strip = true
+[profile.release.package.rss-devices-contract]
+strip = true
+[profile.release.package.rss-delegate]
+strip = true

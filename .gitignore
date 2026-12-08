@@ -1,0 +1,5 @@
+/target
+/result
+/ui/dist
+/.claude/
+.env
