@@ -159,15 +159,55 @@ Collection { v: 1, title, description,
 ```
 
 - **Private** (`visibility = 0`): the payload is XChaCha20-Poly1305
-  `nonce ‖ ciphertext`. The key is HKDF(app key secret, "rss v1 collection" ‖ cid),
-  and the associated data is `params ‖ version ‖ visibility`.
+  `nonce ‖ ciphertext` under the key HKDF(V, "rss v1 collection" ‖ cid). V is the
+  persona's vault key, described below. The associated data is
+  `params ‖ version ‖ visibility ‖ V's epoch`.
 - **Public** (`visibility = 1`): the payload is plaintext CBOR.
 
-Because the key is derived from the app key, moving private collections to
-another node means moving the app key, through the delegate's Export / Import
-(§6). Signing in fresh on a new node creates a new app key. That node can then
-write public collections but can't read private ones, and the UI says so and
-offers Import.
+### Vault key and devices
+
+Each persona has a random 32-byte **vault key** V, together with an epoch number.
+The first device the persona signs in on generates V in the page. Each device
+keeps V in its own delegate (§6).
+
+V reaches other devices through a **devices** contract, one per persona:
+
+```
+Params: CBOR { persona: [u8; 32], app_path: String, cid: "devices" }
+State:  set of Device { cert: Cert, wraps: { epoch: sealed V }, sig }
+        set of Revoke { app_key, epoch, sig }
+```
+
+- **Merge.** The state only grows, and peers merge it as a set union. A record is
+  accepted only if `viso_auth::owner_app_key(persona, app_path, cert)` gives back
+  the app key that signed it. A wrap can be added by any device that is already
+  a member. A Revoke can be signed by any member.
+- **Sealing.** V is sealed to a device's app key the way freewiki's private sites
+  do it: X25519 between the Montgomery form of the Ed25519 app key and a fresh
+  ephemeral key, then XChaCha20-Poly1305 under a BLAKE3-derived key.
+- **Adding a device.**
+  1. Device B signs in with Viso and adds `Device { cert_B, wraps: {} }`.
+  2. The next time a member device A is online, it seals the current V to B's
+     app key and adds the wrap. A shows a notice: "new device signed in".
+  3. B opens V and can read every private collection.
+
+  No confirmation step is needed. Only Viso, signing with the persona key, can
+  issue `cert_B`, and anyone who could forge that controls the persona anyway.
+  While B waits, it can write public collections, and the UI says that private
+  ones will appear once another device of the user is online.
+- **Removing a device.**
+  1. A member adds `Revoke { app_key, epoch }`.
+  2. It generates a new V for epoch + 1 and wraps it to every device that isn't
+     revoked.
+  3. It re-encrypts every private collection under the new V.
+
+  The removed device keeps what it could already read, but nothing newer.
+- **If every device is lost**, Export / Import of the delegate (§6) is the only
+  way back. Nothing else holds V.
+
+The device list is public. Anyone can see how many devices a persona uses, which
+adds to the existing leak that a persona's private collections can be seen to
+exist.
 
 ### Fixed collections per persona
 
@@ -206,12 +246,13 @@ private versions remain only as ciphertext.
 This follows the `clover-settings` pattern: committed wasm, keys scoped per web app,
 and Export / Import.
 
-- **Stored**: the app key, the certificate, read and starred marks, and first-seen
-  times. A first-seen time is pruned 90 days after its item has left the feed.
+- **Stored**: the app key, the certificate, the vault key V with its epoch, read
+  and starred marks, and first-seen times. A first-seen time is pruned 90 days after its item has left the feed.
 - **Not stored**: items. They are extracted again from the subscribed states the
   node already holds.
-- **Export**: a JSON file with the app key, the certificate and the marks. It is
-  the way to take private collections to another node.
+- **Export**: a JSON file with the app key, the certificate, V and the marks. It
+  is a backup for when every device is lost. A second device normally gets V
+  through the devices contract (§5).
 
 Read marks stay local. Syncing them across nodes would need an encrypted state
 collection, which is not planned yet.
@@ -228,7 +269,7 @@ The planned helper:
   the user both turns on a `clearnet` setting and runs the helper. The dialog for
   that setting warns that each fetch reveals the user's IP and their interest in
   the feed to the site.
-- **Keys.** It reads the app key and certificate from the delegate's export file.
+- **Keys.** It reads the app key, the certificate and V from the delegate's export file.
   It decrypts the user's collections to collect clearnet URLs.
 - **Fetching** (reqwest):
   - https only
@@ -268,8 +309,8 @@ Screens:
 1. `clover-extract`: a `feed` module and `feed` kind, page timestamps in
    `website.rs`, and the fixture corpus (in the clover-search repo).
 2. `rss-core`: model, seal/open and the timestamp chain, with tests.
-3. `collection-contract`: tests for the owner cert, the one-way rule and merge
-   convergence.
+3. `collection-contract` and the devices contract: tests for the owner cert, the
+   one-way rule, merge convergence, and adding and revoking devices.
 4. `rss-delegate`.
 5. UI: Viso sign-in, home collection, Freenet feeds, timeline and reader.
 6. Collections: create, follow, make public, the index and persona pages.
@@ -280,8 +321,10 @@ The clearnet helper (§7) comes later, on request.
 
 ## 10. Open questions
 
-- Multi-device without Export / Import: wrap the content key to every enrolled app
-  key, as freewiki's private sites do.
+- A vault key derived from a deterministic persona signature, so a new device
+  wouldn't need another device to be online. This needs Viso to support an
+  app-scoped signing request, which its connect flow doesn't offer today
+  (unverified against Viso's source).
 
 ## 11. Decisions log
 
@@ -289,3 +332,6 @@ The clearnet helper (§7) comes later, on request.
 - 2026-12-08: native Freenet app kinds are followable sources.
 - 2026-12-08: feed extraction lives upstream in `clover-extract`.
 - 2026-12-08: collections are linked to the user's Viso persona, and sign-in uses viso-auth.
+- 2026-12-08: private collections are encrypted under a vault key per persona,
+  passed to new devices through a devices contract. Export / Import is only for
+  when every device is lost.
