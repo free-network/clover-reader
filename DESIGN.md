@@ -118,29 +118,28 @@ clover-search's `AGENTS.md` asks for new decisions to be logged in its DESIGN.md
 
 ## 5. Identity and collections
 
-### Sign-in (viso-auth, the same flow as freewiki)
+### Sign-in (viso-auth, with Viso's per-app secret)
 
-1. The page generates an Ed25519 **app key**, and the delegate stores it.
-2. "Sign in with Viso": the page redirects to
-   `?connect=v1&challenge=wd1.<app key hex>.<nonce>&return=<app url>`.
-3. Viso answers with `?viso=ok&pk&sig&challenge&ts`.
-4. The page burns the nonce, checks that `ts` is within ±10 min, and keeps the
-   `wd1.` **certificate**. The delegate stores it.
-
-The sign-in also asks Viso for this app's **secret** (`key=v1`, Viso
-`docs/dapp-integration.md` §2): the challenge's nonce is a fresh one-time X25519
-key `epk`, sent again as `&key=v1&epk=<hex>`. Viso derives the secret from the
-persona key and the app's scope (`contract/web/<web container id>`) and returns
-it sealed to `epk` in the callback's fragment, `#esk=<viso epk>.<ciphertext>`
-(X25519, HKDF-SHA256 with info `"viso connect v1 app secret"`, AES-256-GCM with
-the challenge as associated data; `clover_reader_core::viso`). The secret is the
-same on every node the persona signs in on, and no other app gets it. A Viso
-too old to answer `key=v1` fails the sign-in. ponytail: `key=v2` (an added
-ML-KEM-768 seal against harvest-now-decrypt-later) gives the same secret; add it
-when Viso's v2 is deployed widely.
+1. "Sign in with Viso": the page makes a one-time X25519 key `epk` and redirects
+   to Viso with `?connect=v1&challenge=wd1.<epk>.<epk>&return=<app url>&key=v1&epk=<epk>`
+   (Viso `docs/dapp-integration.md` §2).
+2. Viso derives this app's **secret** from the persona key and the app's scope
+   (`contract/web/<web container id>`), the same on every node the persona signs
+   in on and different for every other app. The secret is the **app key**'s
+   seed: Viso signs `wd1.<app key of the secret>.<our epk>` (not the challenge
+   we sent) for the app's URL, and returns the secret sealed to `epk` in the
+   fragment, `?viso=ok&pk&sig&challenge&ts#esk=<viso epk>.<ciphertext>`
+   (X25519, HKDF-SHA256 with info `"viso connect v1 app secret"`, AES-256-GCM
+   with the returned challenge as associated data; `clover_reader_core::viso`).
+3. The page checks that the returned challenge ends with its `epk`, that `ts`
+   is within ±10 min, opens the secret, and checks that the **certificate**
+   (`owner_app_key`) delegates to the secret's app key for this app. The
+   delegate stores the persona, certificate and secret.
 
 `app_path` is `/v1/contract/web/<web-container id>/`. The certificate binds the app
-key to this app only.
+key to this app only. A Viso too old to answer `key=v1` fails the sign-in.
+ponytail: `key=v2` (an added ML-KEM-768 seal against harvest-now-decrypt-later)
+gives the same secret; add it when Viso's v2 is deployed widely.
 
 Writing your own collections needs no badge: the contract uses
 `viso_auth::owner_app_key`. A public collection may attach a `Credential` with a
@@ -282,7 +281,7 @@ private versions remain only as ciphertext.
 This follows the `clover-settings` pattern: committed wasm, keys scoped per web app,
 and Export / Import.
 
-- **Stored**: `identity` (persona, app key, certificate, Viso's app secret,
+- **Stored**: `identity` (persona, certificate, Viso's app secret = the app key,
   badge), and per source `m:<blake3(uri) prefix>`: read marks, starred items
   (whole, so they outlive the feed's window), first-seen times, and linked
   pages' dates. A first-seen time is pruned 90 days after its item has left the
@@ -405,3 +404,5 @@ helper (§7) comes later, on request.
 - 2026-12-08: Clover Reader follows freenet-migrate from its first release:
   references instead of contract ids, a lineage registry with the hash guard,
   collection carry-forward, delegate export, and pointer records.
+- 2026-12-08: with `key=v1` Viso's secret is also the app key (as Viso does it),
+  the same on every node: found when the live Viso returned its own challenge.

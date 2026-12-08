@@ -1,10 +1,11 @@
-//! Who is signed in (DESIGN.md §5 "Sign-in"), as in freewiki: the app key is
-//! made here, Viso signs the challenge `wd1.<app key>.<nonce>` for this app's
-//! URL, and the callback's proof becomes the certificate. With `key=v1` the
-//! nonce is a one-time X25519 key, and Viso returns this app's secret sealed
-//! to it (`#esk=…`): the same on every device of the persona, it gives the vault
-//! key private collections are sealed with. Profiles and badges come from
-//! personas' Viso identity contracts. Kept in the delegate.
+//! Who is signed in (DESIGN.md §5 "Sign-in"). Sign-in asks Viso for this app's
+//! secret (`key=v1`): the challenge's nonce is a one-time X25519 key, Viso
+//! derives the secret from the persona and the app, makes it the app key (it
+//! signs `wd1.<app key of the secret>.<our nonce>` for this app's URL, which
+//! becomes the certificate) and returns the secret sealed to our key
+//! (`#esk=…`). The same on every node of the persona, it is the app key and
+//! gives the vault key private collections are sealed with. Profiles and badges
+//! come from personas' Viso identity contracts. Kept in the delegate.
 
 use std::collections::BTreeMap;
 
@@ -33,10 +34,8 @@ const PENDING_KEY: &str = "signin-pending";
 pub struct Identity {
     #[serde(with = "serde_bytes")]
     pub persona: Key,
-    #[serde(with = "serde_bytes")]
-    pub app_secret: [u8; 32],
     pub cert: Cert,
-    /// Viso's secret for this persona and app (`key=v1`).
+    /// Viso's secret for this persona and app (`key=v1`): the app key's secret.
     #[serde(with = "serde_bytes")]
     pub viso_secret: [u8; 32],
     /// A PoH or ghostkey badge, shown on public collections.
@@ -44,8 +43,9 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// The key that signs this persona's writes in this app, as Viso derived it.
     pub fn app_key(&self) -> SigningKey {
-        SigningKey::from_bytes(&self.app_secret)
+        SigningKey::from_bytes(&self.viso_secret)
     }
 
     /// The key private collections are sealed with (DESIGN.md §5).
@@ -62,9 +62,6 @@ pub struct Profile {
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
-    challenge: String,
-    #[serde(with = "serde_bytes")]
-    app_secret: [u8; 32],
     /// The one-time X25519 secret Viso seals the app secret to.
     #[serde(with = "serde_bytes")]
     x25519: [u8; 32],
@@ -126,16 +123,16 @@ pub fn set(id: Option<Identity>) {
     }
 }
 
-/// "Sign in with Viso": a fresh app key, then Viso.
+/// "Sign in with Viso", asking for this app's secret.
 pub fn sign_in() {
     spawn_forever(async {
-        let app = SigningKey::from_bytes(&util::random());
         let x25519: [u8; 32] = util::random();
         let epk = util::hex(&clover_reader_core::viso::epk(&x25519));
-        // the nonce is our one-time key: Viso's signature covers it
-        let challenge = format!("wd1.{}.{epk}", util::hex(app.verifying_key().as_bytes()));
+        // the nonce is our one-time key, which Viso's signature then covers; Viso
+        // puts the app key it derives in place of the first part
+        let challenge = format!("wd1.{epk}.{epk}");
         let base = util::base_url();
-        let p = Pending { challenge: challenge.clone(), app_secret: app.to_bytes(), x25519, base: base.clone() };
+        let p = Pending { x25519, base: base.clone() };
         if let Err(e) = local::put(PENDING_KEY, &p).await {
             problem(format!("could not start the sign-in: {e}"));
             return;
@@ -153,7 +150,8 @@ async fn finish_sign_in(q: &web_sys::UrlSearchParams) -> Result<(), String> {
     let _ = local::delete(PENDING_KEY).await;
     let field = |k: &str| q.get(k).ok_or(format!("Viso's answer lacks {k}"));
     let challenge = field("challenge")?;
-    if challenge != pending.challenge {
+    let our_nonce = util::hex(&clover_reader_core::viso::epk(&pending.x25519));
+    if !challenge.ends_with(&format!(".{our_nonce}")) {
         return Err("Viso answered another sign-in".into());
     }
     let ts: u64 = field("ts")?.parse().map_err(|_| "bad ts")?;
@@ -164,11 +162,6 @@ async fn finish_sign_in(q: &web_sys::UrlSearchParams) -> Result<(), String> {
         .and_then(|b| b.try_into().ok())
         .ok_or("bad persona key")?;
     let cert = Cert { base: pending.base, challenge, ts, sig: field("sig")? };
-    let app = SigningKey::from_bytes(&pending.app_secret);
-    let k = viso_auth::owner_app_key(&persona, &util::app_path(), &cert)?;
-    if k != app.verifying_key() {
-        return Err("Viso signed for another app key".into());
-    }
     // Viso's app secret, sealed to our one-time key, in the fragment
     let hash = util::window().location().hash().unwrap_or_default();
     let esk = hash
@@ -177,7 +170,12 @@ async fn finish_sign_in(q: &web_sys::UrlSearchParams) -> Result<(), String> {
         .find_map(|p| p.strip_prefix("esk="))
         .ok_or("Viso returned no app secret: this Viso is too old for Clover Reader")?;
     let viso_secret = clover_reader_core::viso::open_app_secret(&pending.x25519, esk, &cert.challenge)?;
-    let id = Identity { persona, app_secret: pending.app_secret, cert, viso_secret, badge: None };
+    // the certificate delegates to the app key of the secret, for this app
+    let k = viso_auth::owner_app_key(&persona, &util::app_path(), &cert)?;
+    if k != SigningKey::from_bytes(&viso_secret).verifying_key() {
+        return Err("Viso's certificate names another app key than its secret".into());
+    }
+    let id = Identity { persona, cert, viso_secret, badge: None };
     local::put(STORE_KEY, &id).await?;
     set(Some(id));
     Ok(())

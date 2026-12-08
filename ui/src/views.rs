@@ -865,7 +865,7 @@ fn AccountPage() -> Element {
                 code { class: "hint", "{util::short(&util::hex(&me.persona))}" }
             }
             p { "Your private collections are encrypted with a key Viso derives for Clover Reader from your persona. Any node you sign in on with this persona can read them, and nobody else can." }
-            p { class: "hint", "This node signs your writes with its own app key, which Viso authorized for this app ({util::date(me.cert.ts)})." }
+            p { class: "hint", "Your writes are signed with the app key Viso derived for Clover Reader, and authorized on {util::date(me.cert.ts)}." }
             h3 { "Read and starred marks" }
             p { "Marks stay on this node. Export them to move them to another node." }
             button {

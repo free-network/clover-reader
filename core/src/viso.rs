@@ -7,6 +7,8 @@
 //! - `key = HKDF-SHA256(ikm = shared, salt = viso_epk ‖ our epk, info = "viso connect v1 app secret")`
 //! - `secret = AES-256-GCM-open(key, nonce = 0¹², ct, aad = challenge)`
 //!
+//! Viso also makes the secret the app key: the challenge it signs and returns
+//! is `wd1.<public key of the secret as an Ed25519 seed>.<our epk>`, not ours.
 //! The vault key private collections are sealed with is derived from it
 //! ([`vault_key`]), so every device the persona signs in on can read them.
 

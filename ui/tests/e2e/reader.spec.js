@@ -26,16 +26,23 @@ function sealAppSecret(challenge, secret) {
   return `${visoEpk.toString('hex')}.${ct.toString('hex')}`;
 }
 
-/** Viso's answer for `challenge`: the persona's signature over
- * "whoiam-connect-v1" ‖ pk ‖ len ‖ base ‖ len ‖ challenge ‖ ts, and the app secret. */
-function visoCallback(base, challenge) {
-  const seed = Buffer.alloc(32, 9);
+/** The Ed25519 key with seed `seed`: `{ sk, pk }` (pk raw 32 bytes). */
+function ed25519(seed) {
   const sk = crypto.createPrivateKey({
     key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]),
     format: 'der',
     type: 'pkcs8',
   });
-  const pk = crypto.createPublicKey(sk).export({ format: 'der', type: 'spki' }).subarray(-32);
+  return { sk, pk: crypto.createPublicKey(sk).export({ format: 'der', type: 'spki' }).subarray(-32) };
+}
+
+/** Viso's answer to a `key=v1` sign-in, as the real Viso builds it: the app
+ * secret is the app key, so the signed challenge is `wd1.<its key>.<our nonce>`;
+ * the persona signs "whoiam-connect-v1" ‖ pk ‖ len ‖ base ‖ len ‖ challenge ‖ ts,
+ * and the secret comes sealed in the fragment. */
+function visoCallback(base, requested) {
+  const { sk, pk } = ed25519(Buffer.alloc(32, 9));
+  const challenge = `wd1.${ed25519(APP_SECRET).pk.toString('hex')}.${requested.split('.').pop()}`;
   const ts = Date.now();
   const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
   const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
@@ -146,7 +153,7 @@ test.describe.serial('clover-reader on a local node', () => {
     await expect(app().locator('.item-row', { hasText: 'First post' })).toBeVisible();
   });
 
-  test('a new sign-in (another app key) opens the private collections with Viso\'s secret', async () => {
+  test('signing in again (as on another node) opens the private collections with Viso\'s secret', async () => {
     await go('account');
     await app().getByRole('button', { name: 'Sign out' }).click();
     await expect(app().getByRole('button', { name: 'Sign in with Viso' })).toBeVisible();
