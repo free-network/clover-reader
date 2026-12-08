@@ -1,12 +1,12 @@
-//! rss-reader's devices contract (DESIGN.md §5 "Vault key and devices"): a
+//! clover-reader's devices contract (DESIGN.md §5 "Vault key and devices"): a
 //! grow-only set of signed records, merged by union. The rules are
-//! `rss_core::devices`'s; this is the freenet-stdlib wiring. A delta is a
+//! `clover_reader_core::devices`'s; this is the freenet-stdlib wiring. A delta is a
 //! whole state, applied like one.
 
 #![allow(unexpected_cfgs)]
 
 use freenet_stdlib::prelude::*;
-use rss_core::devices::State as Devices;
+use clover_reader_core::devices::State as Devices;
 
 pub struct Contract;
 
@@ -73,16 +73,16 @@ mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
-    use rss_core::devices::{Body, Record};
-    use rss_core::Params;
+    use clover_reader_core::devices::{Body, Record};
+    use clover_reader_core::Params;
     use viso_auth::fixtures;
 
-    const APP: &str = "/v1/contract/web/Rss1/";
+    const APP: &str = "/v1/contract/web/Clover1/";
 
     #[test]
     fn two_devices_merge_by_union() {
         let persona = SigningKey::generate(&mut OsRng);
-        let raw = Params::new(persona.verifying_key().to_bytes(), APP, rss_core::DEVICES).encode();
+        let raw = Params::new(persona.verifying_key().to_bytes(), APP, clover_reader_core::DEVICES).encode();
         let params = Parameters::from(raw.clone());
         let (a, b) = (SigningKey::generate(&mut OsRng), SigningKey::generate(&mut OsRng));
         let one = |k: &SigningKey| {

@@ -6,9 +6,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release --target wasm32-unknown-unknown \
-  -p rss-collection-contract -p rss-devices-contract -p rss-delegate
+  -p clover-reader-collection-contract -p clover-reader-devices-contract -p clover-reader-delegate
 target="${CARGO_TARGET_DIR:-target}"
-for c in rss_collection_contract rss_devices_contract rss_delegate; do
+mkdir -p ui/contracts
+for c in clover_reader_collection_contract clover_reader_devices_contract clover_reader_delegate; do
   cp "$target/wasm32-unknown-unknown/release/$c.wasm" "ui/contracts/$c.wasm"
 done
 ls -la ui/contracts

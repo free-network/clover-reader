@@ -17,7 +17,7 @@ pub const PRIVATE: u8 = 0;
 pub const PUBLIC: u8 = 1;
 /// Payload cap (DESIGN.md §5): about 5000 sources.
 pub const MAX_PAYLOAD: usize = 512 * 1024;
-const DOMAIN: &[u8] = b"rss-collection-v1";
+const DOMAIN: &[u8] = b"clover-reader-collection-v1";
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct State {
@@ -160,7 +160,7 @@ mod tests {
     use rand::rngs::OsRng;
     use viso_auth::fixtures;
 
-    const APP: &str = "/v1/contract/web/Rss1/";
+    const APP: &str = "/v1/contract/web/Clover1/";
 
     fn setup() -> (SigningKey, SigningKey, Vec<u8>, Cert) {
         let persona = SigningKey::generate(&mut OsRng);

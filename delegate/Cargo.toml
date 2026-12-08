@@ -1,6 +1,6 @@
 [package]
-name = "rss-delegate"
-description = "rss-reader delegate: per-app key-value store for the app key, certificate, vault keys and marks"
+name = "clover-reader-delegate"
+description = "clover-reader delegate: per-app key-value store for the app key, certificate, vault keys and marks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

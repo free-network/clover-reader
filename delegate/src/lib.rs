@@ -1,4 +1,4 @@
-//! rss-reader's delegate (DESIGN.md §6): a key-value store in the node's
+//! clover-reader's delegate (DESIGN.md §6): a key-value store in the node's
 //! secret storage, one namespace per calling web app. It holds what a page
 //! in the web container cannot (it has no storage): the app key, the Viso
 //! credential, the vault keys, read marks and first-seen times.
@@ -89,10 +89,10 @@ mod entry {
         }
     }
 
-    pub struct RssDelegate;
+    pub struct CloverReaderDelegate;
 
     #[delegate]
-    impl DelegateInterface for RssDelegate {
+    impl DelegateInterface for CloverReaderDelegate {
         fn process(
             ctx: &mut DelegateCtx,
             _parameters: Parameters<'static>,
@@ -104,7 +104,7 @@ mod entry {
             };
             // Only web apps, each in its own namespace; no inter-delegate calls.
             let Some(MessageOrigin::WebApp(app)) = origin else {
-                return Err(DelegateError::Other("rss-reader's delegate serves web apps only".into()));
+                return Err(DelegateError::Other("clover-reader's delegate serves web apps only".into()));
             };
             if msg.processed {
                 return Err(DelegateError::Other("already processed".into()));

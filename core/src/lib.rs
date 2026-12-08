@@ -1,4 +1,4 @@
-//! rss-reader's shared model (DESIGN.md §3, §5): collections, a persona's
+//! clover-reader's shared model (DESIGN.md §3, §5): collections, a persona's
 //! devices and vault keys, and the rules both contracts enforce. Feature
 //! `client` adds sealing and key wrapping, which only clients need.
 

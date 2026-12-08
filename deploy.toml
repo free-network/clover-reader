@@ -1,10 +1,10 @@
 # Config for `deploy-tool` (github.com/free-network/freenet-shared, in the
-# dev shell). `project.id` names the key directory (~/.config/rss-reader/):
+# dev shell). `project.id` names the key directory (~/.config/clover-reader/):
 # keep it, or the UI gets a new web contract key, and with it a new app path
 # that every Viso sign-in and collection contract is bound to.
 [project]
-id = "rss-reader"
+id = "clover-reader"
 
 [app]
 type = "dioxus"
-package-id = "rss-ui"
+package-id = "clover-reader-ui"

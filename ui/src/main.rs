@@ -1,5 +1,5 @@
 #![allow(non_snake_case)]
-//! rss-reader's web app (DESIGN.md): feeds from Freenet contracts, grouped
+//! clover-reader's web app (DESIGN.md): feeds from Freenet contracts, grouped
 //! in private and public collections, served by the user's own node.
 
 #[cfg(target_arch = "wasm32")]
@@ -33,7 +33,7 @@ fn main() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
-    eprintln!("rss-ui runs in the browser: build it with `dx build -p rss-ui` (see README.md)");
+    eprintln!("clover-reader-ui runs in the browser: build it with `dx build -p clover-reader-ui` (see README.md)");
     std::process::exit(2);
 }
 

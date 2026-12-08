@@ -24,7 +24,7 @@ pub const MAX_RECORDS: usize = 2048;
 pub const MAX_DEVICES: usize = 64;
 /// A vault key's id: the first bytes of its BLAKE3 derivation.
 pub type VaultId = [u8; 8];
-const DOMAIN: &[u8] = b"rss-devices-v1";
+const DOMAIN: &[u8] = b"clover-reader-devices-v1";
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Body {
@@ -248,7 +248,7 @@ mod tests {
     use rand::rngs::OsRng;
     use viso_auth::fixtures;
 
-    const APP: &str = "/v1/contract/web/Rss1/";
+    const APP: &str = "/v1/contract/web/Clover1/";
 
     fn cert_at(persona: &SigningKey, app: &SigningKey, ts: u64) -> Cert {
         fixtures::cert_at(persona, app, &format!("http://127.0.0.1:7509{APP}"), ts)

@@ -1,4 +1,4 @@
-# rss-reader
+# Clover Reader
 
 A feed reader that runs as a Freenet web app. It follows feeds in Freenet
 websites, bare feed contracts, Freebird, River, Radica and asocial contracts,
@@ -10,7 +10,7 @@ crate by path.
 
 ```sh
 nix develop            # dx 0.7.10, wasm-bindgen-cli 0.2.118, deploy-tool
-cargo test             # rss-core, the contracts, the delegate
+cargo test             # clover-reader-core, the contracts, the delegate
 scripts/build-wasm.sh  # rebuild ui/contracts/*.wasm (changes contract keys!)
 scripts/e2e.sh         # Playwright against a throwaway `freenet local` node
 deploy-tool deploy     # publish the UI to your node (deploy.toml)

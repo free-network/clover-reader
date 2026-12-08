@@ -1,4 +1,4 @@
-// rss-reader end to end, against a real (local) Freenet node (scripts/e2e.sh).
+// clover-reader end to end, against a real (local) Freenet node (scripts/e2e.sh).
 // The test plays Viso: it signs the app's challenge with a test persona.
 import crypto from 'node:crypto';
 import { test, expect } from '@playwright/test';
@@ -30,7 +30,8 @@ function visoCallback(base, challenge) {
   return { url, persona: pk.toString('hex') };
 }
 
-test.describe.serial('rss-reader on a local node', () => {
+test.describe.serial('clover-reader on a local node', () => {
+  test.skip(!process.env.SITE, 'run through scripts/e2e.sh');
   /** @type {import('@playwright/test').Page} */
   let page;
   let persona;
@@ -43,7 +44,7 @@ test.describe.serial('rss-reader on a local node', () => {
   test.beforeAll(async ({ browser }) => {
     expect(APP_URL, 'run through scripts/e2e.sh').toBeTruthy();
     page = await browser.newPage();
-    page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
+    page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) problems.push(m.text()); });
   });
 
   test('signs in through Viso', async () => {
@@ -118,6 +119,13 @@ test.describe.serial('rss-reader on a local node', () => {
     await expect(app().locator('.item-row', { hasText: 'First post' })).toBeVisible();
     await go('devices');
     await expect(app().getByText('This device holds your vault key.')).toBeVisible();
+  });
+
+  test.afterEach(async ({}, info) => {
+    if (info.status !== info.expectedStatus) {
+      const shown = await app().locator('body').innerText().catch(() => '(unreadable)');
+      console.log(`--- the app showed:\n${shown.slice(0, 3000)}\n--- console:\n${problems.slice(-20).join('\n')}`);
+    }
   });
 
   test.afterAll(() => {

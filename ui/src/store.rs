@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dioxus::prelude::*;
 use futures::lock::Mutex;
-use rss_core::collection::{self, Collection, SourceEntry, PRIVATE, PUBLIC};
-use rss_core::{seal, Params, HOME, INDEX};
+use clover_reader_core::collection::{self, Collection, SourceEntry, PRIVATE, PUBLIC};
+use clover_reader_core::{seal, Params, HOME, INDEX};
 
 use crate::identity::{self, Identity};
 use crate::{local, node, problem, util, vault};
 
-pub static COLLECTION_WASM: &[u8] = include_bytes!("../contracts/rss_collection_contract.wasm");
+pub static COLLECTION_WASM: &[u8] = include_bytes!("../contracts/clover_reader_collection_contract.wasm");
 /// How deep followed collections' own follows are resolved (DESIGN.md §5).
 pub const FOLLOW_DEPTH: usize = 3;
 
@@ -75,7 +75,7 @@ pub fn id_of(raw_params: &[u8]) -> String {
     node::contract_key(COLLECTION_WASM, raw_params).id().to_string()
 }
 
-pub fn params_for(persona: &rss_core::Key, cid: &[u8]) -> Vec<u8> {
+pub fn params_for(persona: &clover_reader_core::Key, cid: &[u8]) -> Vec<u8> {
     Params::new(*persona, &util::app_path(), cid).encode()
 }
 
@@ -87,7 +87,7 @@ pub fn home_id() -> Option<String> {
     my_params(HOME).map(|p| id_of(&p))
 }
 
-pub fn index_id(persona: &rss_core::Key) -> String {
+pub fn index_id(persona: &clover_reader_core::Key) -> String {
     id_of(&params_for(persona, INDEX))
 }
 
@@ -104,7 +104,7 @@ pub fn own() -> Vec<(String, Vec<u8>)> {
     let (Some(home), Some(me)) = (home(), identity::me()) else { return vec![] };
     home.own
         .iter()
-        .filter_map(|h| rss_core::unhex(h))
+        .filter_map(|h| clover_reader_core::unhex(h))
         .map(|cid| (id_of(&params_for(&me.persona, &cid)), cid))
         .collect()
 }
@@ -112,10 +112,17 @@ pub fn own() -> Vec<(String, Vec<u8>)> {
 /// Starts watching collection `id`. Without `raw` params, they come with the
 /// contract code (followed collections are known by id only).
 pub fn watch(id: &str, raw: Option<Vec<u8>>) {
-    if COLLS.peek().contains_key(id) {
+    let params = raw.as_deref().and_then(|r| Params::decode(r).ok());
+    if let Some(c) = COLLS.peek().get(id) {
+        // first watched by id only (and not found): take the params now known
+        if c.params.is_none() && params.is_some() {
+            if let Some(c) = COLLS.write().get_mut(id) {
+                c.params = params;
+                c.raw = raw.unwrap_or_default();
+            }
+        }
         return;
     }
-    let params = raw.as_deref().and_then(|r| Params::decode(r).ok());
     COLLS.write().insert(
         id.to_owned(),
         Coll { params, raw: raw.clone().unwrap_or_default(), state: None, content: Content::Loading },
@@ -132,7 +139,7 @@ pub fn watch(id: &str, raw: Option<Vec<u8>>) {
                 if let Some((code_hash, p)) = got.code {
                     let ours = freenet_stdlib::prelude::ContractCode::from(COLLECTION_WASM.to_vec()).hash_str();
                     if code_hash != ours {
-                        return set_content(&id, Content::Bad("not an rss-reader collection".into()));
+                        return set_content(&id, Content::Bad("not an clover-reader collection".into()));
                     }
                     let params = Params::decode(&p).ok();
                     if let Some(c) = COLLS.write().get_mut(&id) {
@@ -244,6 +251,7 @@ pub async fn write(cid: &[u8], visibility: u8, content: Collection) -> Result<()
     let id = id_of(&raw);
     watch(&id, Some(raw.clone()));
     let held = COLLS.peek().get(&id).and_then(|c| c.state.clone());
+    debug_assert!(COLLS.peek().get(&id).is_some_and(|c| c.params.is_some()));
     if held.as_ref().is_some_and(|s| s.is_public()) && visibility == PRIVATE {
         return Err("a public collection can't be made private again".into());
     }
@@ -341,7 +349,7 @@ pub async fn delete(cid: &[u8]) -> Result<(), String> {
 }
 
 pub async fn add_source(cid: &[u8], uri: &str, title: Option<String>) -> Result<(), String> {
-    let source = rss_core::source::Source::parse(uri)?;
+    let source = clover_reader_core::source::Source::parse(uri)?;
     let uri = source.uri();
     edit(cid, |c| {
         if !c.sources.iter().any(|s| s.uri == uri) {
@@ -402,7 +410,10 @@ pub fn watch_reachable(roots: &[String]) {
     for (id, _) in reachable(roots) {
         if !COLLS.peek().contains_key(&id) {
             // our own come with known params; others by id
-            let mine = own().into_iter().find(|(o, _)| *o == id).map(|(_, cid)| cid);
+            let mine = [HOME.to_vec(), INDEX.to_vec()]
+                .into_iter()
+                .chain(own().into_iter().map(|(_, cid)| cid))
+                .find(|cid| my_params(cid).is_some_and(|p| id_of(&p) == id));
             watch(&id, mine.and_then(|cid| my_params(&cid)));
         }
     }

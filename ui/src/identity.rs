@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use dioxus::prelude::*;
 use ed25519_dalek::SigningKey;
-use rss_core::{Badge, Cert, Credential, Key};
+use clover_reader_core::{Badge, Cert, Credential, Key};
 use serde::{Deserialize, Serialize};
 
 use crate::{local, node, problem, util};
@@ -139,7 +139,7 @@ async fn finish_sign_in(q: &web_sys::UrlSearchParams) -> Result<(), String> {
     if util::now_ms().abs_diff(ts) > 10 * 60 * 1000 {
         return Err("Viso's answer is stale".into());
     }
-    let persona: Key = rss_core::unhex(&field("pk")?.to_ascii_lowercase())
+    let persona: Key = clover_reader_core::unhex(&field("pk")?.to_ascii_lowercase())
         .and_then(|b| b.try_into().ok())
         .ok_or("bad persona key")?;
     let cert = Cert { base: pending.base, challenge, ts, sig: field("sig")? };

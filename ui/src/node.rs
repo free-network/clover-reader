@@ -20,7 +20,7 @@ use freenet_stdlib::prelude::*;
 use futures::channel::{mpsc, oneshot};
 use futures::future::{select, Either};
 use futures::lock::Mutex;
-use rss_delegate::{Request, Response};
+use clover_reader_delegate::{Request, Response};
 use wasm_bindgen::JsValue;
 
 use crate::util::sleep;
@@ -33,7 +33,7 @@ const RECONNECT_MAX_MS: i32 = 30_000;
 const DELEGATE_TIMEOUT_MS: i32 = 15_000;
 const AUTH_TOKEN_INVALID: &str = "AUTH_TOKEN_INVALID";
 
-static DELEGATE_WASM: &[u8] = include_bytes!("../contracts/rss_delegate.wasm");
+static DELEGATE_WASM: &[u8] = include_bytes!("../contracts/clover_reader_delegate.wasm");
 
 /// What the rest of the app hears about.
 pub enum Event {
@@ -177,7 +177,7 @@ impl Shared {
                 }
                 for v in values {
                     if let OutboundDelegateMsg::ApplicationMessage(m) = v {
-                        match rss_delegate::decode::<Response>(&m.payload) {
+                        match clover_reader_delegate::decode::<Response>(&m.payload) {
                             Ok(r) => self.answer_delegate(r),
                             Err(e) => web_sys::console::warn_1(&e.into()),
                         }
@@ -186,6 +186,10 @@ impl Shared {
             }
             Ok(_) => {}
             Err(e) => match e.kind() {
+                // a node that never saw the contract says so as an error
+                ErrorKind::RequestError(RequestError::ContractError(ContractError::MissingContract { key })) => {
+                    self.answer_get(key, Err(Failure::NotFound));
+                }
                 ErrorKind::RequestError(RequestError::ContractError(ContractError::Get { key, cause })) => {
                     self.answer_get(key.id(), Err(Failure::Retry(cause.to_string())));
                 }
@@ -389,15 +393,15 @@ impl Node {
                 self.send(&mut api, register).await?;
                 match select(ack_rx, Box::pin(sleep(DELEGATE_TIMEOUT_MS))).await {
                     Either::Left((Ok(()), _)) => self.registered.set(conn),
-                    Either::Left((Err(_), _)) => return Err("the node refused rss-reader's delegate".into()),
-                    Either::Right(_) => return Err("the node did not confirm rss-reader's delegate".into()),
+                    Either::Left((Err(_), _)) => return Err("the node refused clover-reader's delegate".into()),
+                    Either::Right(_) => return Err("the node did not confirm clover-reader's delegate".into()),
                 }
             }
             self.shared.delegate.borrow_mut().entry(key.clone()).or_default().push(tx);
             let msg = ClientRequest::DelegateOp(DelegateRequest::ApplicationMessages {
                 key: delegate_key(),
                 params: Parameters::from(Vec::<u8>::new()),
-                inbound: vec![InboundDelegateMsg::ApplicationMessage(ApplicationMessage::new(rss_delegate::encode(&req)))],
+                inbound: vec![InboundDelegateMsg::ApplicationMessage(ApplicationMessage::new(clover_reader_delegate::encode(&req)))],
             });
             if let Err(e) = self.send(&mut api, msg).await {
                 self.shared.delegate.borrow_mut().remove(&key);

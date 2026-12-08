@@ -1,9 +1,9 @@
 [application]
-name = "rss-reader"
+name = "clover-reader"
 default_platform = "web"
 out_dir = "dist"
 asset_dir = "assets"
 
 # deploy-tool passes `--base-path /v1/contract/web/<web container id>/`.
 [web.app]
-title = "rss-reader"
+title = "Clover Reader"

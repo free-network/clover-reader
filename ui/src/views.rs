@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use clover_extract::feed::TsSource;
 use dioxus::prelude::*;
-use rss_core::collection::Collection;
-use rss_core::source::Source;
-use rss_core::{Key, HOME, INDEX};
+use clover_reader_core::collection::Collection;
+use clover_reader_core::source::Source;
+use clover_reader_core::{Key, HOME, INDEX};
 use serde::{Deserialize, Serialize};
 
 use crate::feeds::{self, Item, Status, FEEDS};
@@ -39,7 +39,7 @@ pub fn parse(hash: &str) -> (Route, Option<String>) {
         Route::Source(util::decode_uri(u))
     } else if let Some(c) = head.strip_prefix("c=") {
         Route::Collection(c.to_owned())
-    } else if let Some(p) = head.strip_prefix("p=").and_then(rss_core::unhex).and_then(|b| b.try_into().ok()) {
+    } else if let Some(p) = head.strip_prefix("p=").and_then(clover_reader_core::unhex).and_then(|b| b.try_into().ok()) {
         Route::Persona(p)
     } else {
         match head {
@@ -164,7 +164,7 @@ fn Header() -> Element {
     let up = CONNECTED();
     rsx! {
         header { class: "header",
-            a { class: "brand", href: "#all", "data-freenet-no-intercept": "true", "rss-reader" }
+            a { class: "brand", href: "#all", "data-freenet-no-intercept": "true", "Clover Reader" }
             span { class: if up { "dot up" } else { "dot down" } }
             span { class: "status", if up { "Connected" } else { "Connecting…" } }
             span { class: "spacer" }
@@ -463,7 +463,7 @@ fn SourceStatus(uri: String) -> Element {
     match FEEDS.read().get(&uri).map(|v| v.status.clone()) {
         None | Some(Status::Loading) => rsx! { span { class: "badge", "loading" } },
         Some(Status::Ready) => rsx! {},
-        Some(Status::Clearnet) => rsx! { span { class: "badge warn", title: "Clearnet feeds are fetched only by rss-bridge, which isn't built yet", "clearnet — not fetched" } },
+        Some(Status::Clearnet) => rsx! { span { class: "badge warn", title: "Clearnet feeds are fetched only by clover-reader-bridge, which isn't built yet", "clearnet — not fetched" } },
         Some(Status::Failed(e)) => rsx! { span { class: "badge error", title: "{e}", "failed: {e}" } },
     }
 }
@@ -712,7 +712,7 @@ fn AddSourceForm(into: Option<Vec<u8>>) -> Element {
             input { r#type: "text", placeholder: "Title (optional)", value: "{title}", oninput: move |e| title.set(e.value()) }
             if into.is_none() {
                 select {
-                    onchange: move |e| { if let Some(c) = rss_core::unhex(&e.value()) { target.set(c); } },
+                    onchange: move |e| { if let Some(c) = clover_reader_core::unhex(&e.value()) { target.set(c); } },
                     for (cid, t) in choices.iter() {
                         option { key: "{util::hex(cid)}", value: "{util::hex(cid)}", selected: *cid == target(), "{t}" }
                     }
@@ -847,7 +847,7 @@ fn PersonaPage(persona: Key) -> Element {
 
 #[derive(Serialize, Deserialize)]
 struct Backup {
-    rss_reader_backup: u32,
+    clover_reader_backup: u32,
     identity: identity::Identity,
     vault: Vec<(String, String)>,
     marks: BTreeMap<String, marks::Marks>,
@@ -909,9 +909,9 @@ fn DevicesPage() -> Element {
                     let me = me.clone();
                     spawn(async move {
                         let marks = marks::export().await.unwrap_or_else(|e| { problem(e); BTreeMap::new() });
-                        let b = Backup { rss_reader_backup: 1, identity: me, vault: vault::export(), marks };
+                        let b = Backup { clover_reader_backup: 1, identity: me, vault: vault::export(), marks };
                         match serde_json::to_string_pretty(&b) {
-                            Ok(text) => { if let Err(e) = util::download("rss-reader-backup.json", &text) { problem(e); } }
+                            Ok(text) => { if let Err(e) = util::download("clover-reader-backup.json", &text) { problem(e); } }
                             Err(e) => problem(e.to_string()),
                         }
                     });
@@ -944,8 +944,8 @@ fn DevicesPage() -> Element {
 
 async fn import(text: &str) -> Result<(), String> {
     let b: Backup = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    if b.rss_reader_backup != 1 {
-        return Err("not an rss-reader backup".into());
+    if b.clover_reader_backup != 1 {
+        return Err("not an clover-reader backup".into());
     }
     viso_auth::owner_app_key(&b.identity.persona, &util::app_path(), &b.identity.cert)
         .map_err(|e| format!("the backup's sign-in is for another app: {e}"))?;

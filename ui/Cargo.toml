@@ -1,14 +1,14 @@
 [package]
-name = "rss-ui"
-description = "rss-reader's web app: feeds and collections over Freenet contracts"
+name = "clover-reader-ui"
+description = "clover-reader's web app: feeds and collections over Freenet contracts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
-rss-core = { workspace = true, features = ["client"] }
-rss-delegate.workspace = true
+clover-reader-core = { workspace = true, features = ["client"] }
+clover-reader-delegate.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true
 ciborium.workspace = true

@@ -1,5 +1,5 @@
 {
-  description = "rss-reader - a feed reader on Freenet";
+  description = "clover-reader - a feed reader on Freenet";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

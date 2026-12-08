@@ -2,7 +2,7 @@
 //! randomness in (vault keys, ephemeral keys, nonces): this has no RNG.
 //!
 //! - A private collection's payload is `vault id 8 ‖ nonce 24 ‖ ciphertext`,
-//!   XChaCha20-Poly1305 under `derive_key("rss v1 collection key", V ‖ cid)`,
+//!   XChaCha20-Poly1305 under `derive_key("clover-reader v1 collection key", V ‖ cid)`,
 //!   with `params ‖ version BE ‖ visibility ‖ vault id` as associated data.
 //! - A vault key is wrapped to a device's app key: X25519 between the app
 //!   key's Montgomery form and a fresh ephemeral key, then XChaCha20-Poly1305
@@ -23,7 +23,7 @@ use crate::Key;
 pub type Keyring = BTreeMap<VaultId, [u8; 32]>;
 
 pub fn vault_id(v: &[u8; 32]) -> VaultId {
-    blake3::derive_key("rss v1 vault id", v)[..8].try_into().expect("8 of 32")
+    blake3::derive_key("clover-reader v1 vault id", v)[..8].try_into().expect("8 of 32")
 }
 
 fn aead(key: &[u8; 32]) -> XChaCha20Poly1305 {
@@ -31,7 +31,7 @@ fn aead(key: &[u8; 32]) -> XChaCha20Poly1305 {
 }
 
 fn collection_key(v: &[u8; 32], cid: &[u8]) -> [u8; 32] {
-    blake3::derive_key("rss v1 collection key", &[v.as_slice(), cid].concat())
+    blake3::derive_key("clover-reader v1 collection key", &[v.as_slice(), cid].concat())
 }
 
 fn aad(params: &[u8], version: u64, id: &VaultId) -> Vec<u8> {
@@ -60,7 +60,7 @@ pub fn open(params: &[u8], cid: &[u8], version: u64, ring: &Keyring, sealed: &[u
 }
 
 fn wrap_key(shared: &MontgomeryPoint, epk: &[u8; 32], to: &Key) -> [u8; 32] {
-    blake3::derive_key("rss v1 vault key wrap", &[shared.as_bytes().as_slice(), epk, to].concat())
+    blake3::derive_key("clover-reader v1 vault key wrap", &[shared.as_bytes().as_slice(), epk, to].concat())
 }
 
 /// A `Wrap` record body sealing vault key `v` to app key `to`. `eph` and `nonce` are fresh.
@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn a_second_device_gets_the_vault_key() {
         use viso_auth::fixtures;
-        let app_path = "/v1/contract/web/Rss1/";
+        let app_path = "/v1/contract/web/Clover1/";
         let persona = SigningKey::generate(&mut OsRng);
         let params = Params::new(persona.verifying_key().to_bytes(), app_path, crate::DEVICES).encode();
         let (a, b) = (SigningKey::generate(&mut OsRng), SigningKey::generate(&mut OsRng));

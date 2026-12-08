@@ -1,5 +1,5 @@
 {
-  "name": "rss-reader-e2e",
+  "name": "clover-reader-e2e",
   "private": true,
   "type": "module",
   "description": "End-to-end test against a throwaway local Freenet node; run through scripts/e2e.sh",

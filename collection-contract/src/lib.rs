@@ -1,11 +1,11 @@
-//! rss-reader's collection contract (DESIGN.md §5). The rules are
-//! `rss_core::collection`'s; this is the freenet-stdlib wiring. A delta is a
+//! clover-reader's collection contract (DESIGN.md §5). The rules are
+//! `clover_reader_core::collection`'s; this is the freenet-stdlib wiring. A delta is a
 //! whole state, applied like one.
 
 #![allow(unexpected_cfgs)]
 
 use freenet_stdlib::prelude::*;
-use rss_core::collection::{self, State as Coll};
+use clover_reader_core::collection::{self, State as Coll};
 
 pub struct Contract;
 
@@ -78,11 +78,11 @@ mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
     use rand::rngs::OsRng;
-    use rss_core::collection::{PRIVATE, PUBLIC};
-    use rss_core::Params;
+    use clover_reader_core::collection::{PRIVATE, PUBLIC};
+    use clover_reader_core::Params;
     use viso_auth::fixtures;
 
-    const APP: &str = "/v1/contract/web/Rss1/";
+    const APP: &str = "/v1/contract/web/Clover1/";
 
     #[test]
     fn sync_and_one_way_through_the_interface() {

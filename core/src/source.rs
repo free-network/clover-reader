@@ -5,7 +5,7 @@
 //! freenet:<contract>          a contract: a bare feed or a native app
 //! freenet:<name>/<rest>       FreeNames: `<rest>` starts with a sub-name if
 //!                             the zone has one by that label, else it is the path
-//! https://…, http://…         clearnet (fetched only by rss-bridge, not built)
+//! https://…, http://…         clearnet (fetched only by clover-reader-bridge, not built)
 //! ```
 
 #[derive(Clone, PartialEq, Eq, Debug)]

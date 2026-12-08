@@ -1,4 +1,4 @@
-# rss-reader — design
+# Clover Reader — design
 
 A feed reader that runs as a Freenet web app. It follows RSS / Atom / JSON feeds
 and native Freenet apps (Freebird, River, Radica, asocial) found in Freenet
@@ -31,12 +31,12 @@ These come from clover-search DESIGN §1 and §6, and they shape the design.
 | Crate / place | Role |
 |---|---|
 | `clover-extract::feed` (upstream, in clover-search) | Turns feed bytes into `Doc`s (§4). Also adds page timestamps to `website.rs` and a `feed` kind, so clover-search indexes feeds |
-| `rss-core` (`core/`) | Contract parameters, the collection and devices rules both contracts enforce, source URIs; feature `client`: sealing and key wrapping. Used by the contracts, the UI (wasm) and later the helper |
-| `rss-collection-contract` (`collection-contract/`) | Signed by the persona's app key, versioned, private→public one way (§5) |
-| `rss-devices-contract` (`devices-contract/`) | A persona's devices and vault key wraps (§5) |
-| `rss-delegate` (`delegate/`) | Per-app key-value store: the app key, the Viso certificate, vault keys and marks (§6) |
-| `rss-ui` (`ui/`) | Dioxus 0.7.10 web app (the same pin as clover-ui), deployed with `deploy-tool`; depends on `clover-extract` by path (`../clover-search`) |
-| `rss-bridge` | Clearnet helper. **Documented only, not built** (§7) |
+| `clover-reader-core` (`core/`) | Contract parameters, the collection and devices rules both contracts enforce, source URIs; feature `client`: sealing and key wrapping. Used by the contracts, the UI (wasm) and later the helper |
+| `clover-reader-collection-contract` (`collection-contract/`) | Signed by the persona's app key, versioned, private→public one way (§5) |
+| `clover-reader-devices-contract` (`devices-contract/`) | A persona's devices and vault key wraps (§5) |
+| `clover-reader-delegate` (`delegate/`) | Per-app key-value store: the app key, the Viso certificate, vault keys and marks (§6) |
+| `clover-reader-ui` (`ui/`) | Dioxus 0.7.10 web app (the same pin as clover-ui), deployed with `deploy-tool`; depends on `clover-extract` by path (`../clover-search`) |
+| `clover-reader-bridge` | Clearnet helper. **Documented only, not built** (§7) |
 
 ## 3. Sources
 
@@ -44,7 +44,7 @@ These come from clover-search DESIGN §1 and §6, and they shape the design.
 freenet:<contract>/<path>   a feed file inside a web container (website::read_file)
 freenet:<contract>          a contract whose whole state is a feed, or a native app contract
 freenet:<name>/<path>       FreeNames, resolved with clover_extract::freenames
-https://…                   clearnet: stored and listed, but fetched only by rss-bridge (§7)
+https://…                   clearnet: stored and listed, but fetched only by clover-reader-bridge (§7)
 ```
 
 The UI GETs a Freenet source together with its code and classifies it with
@@ -80,6 +80,10 @@ Each entry becomes a `Doc`:
   their first words.
 - **`author`**: the entry's author, otherwise the feed's.
 - **`link`**: resolved against `xml:base`, then the feed's link, then the source URI.
+  A link into some node's web gateway (`http(s)://<host>/v1/contract/web/<id>/…`,
+  which static site generators bake in from their publisher's base URL, as the
+  Freenet blog's Hugo feed does) becomes `freenet:<id>/…`: the gateway is the
+  publisher's node, not the reader's.
 - **`attachments`**: enclosures, `media:content` and thumbnails.
 
 **Timestamps.** The UI keeps `Item { doc, ts, ts_source, updated, sort_ts, kept }`
@@ -143,7 +147,7 @@ State:  CBOR { version: u64, cert: Cert, visibility: u8, payload: bytes,
 contract shares the parameters). Parameters must be canonical CBOR.
 
 - **Validate.** `owner_app_key(persona, app_path, cert)` gives the app key. That
-  key must have signed `"rss-collection-v1" ‖ params ‖ version ‖ visibility ‖
+  key must have signed `"clover-reader-collection-v1" ‖ params ‖ version ‖ visibility ‖
   badge ‖ payload` (`verify_strict`; the badge is signed so nobody can strip
   it). If `badge` is present, it must pass `Credential::check`.
 - **Merge.** States are totally ordered by `(visibility, version, sig)` and a
@@ -158,7 +162,7 @@ contract shares the parameters). Parameters must be canonical CBOR.
   writes are ordered by time. The last writer wins per collection.
 - **Size.** The payload is capped at 512 KB, about 5000 sources.
 - **Dependencies.** The contract links viso-auth, which pulls in `viso-core` (AGPL)
-  and freenet-stdlib 0.8 next to 0.12, the same as freewiki's contracts. rss-reader
+  and freenet-stdlib 0.8 next to 0.12, the same as freewiki's contracts. clover-reader
   is therefore AGPL-3.0-or-later.
 
 A collection's contract id comes from the persona and its `cid`. Anyone can see
@@ -176,7 +180,7 @@ Collection { v: 1, title, description,
 
 - **Private** (`visibility = 0`): the payload is `vault id (8) ‖ nonce (24) ‖
   ciphertext`, XChaCha20-Poly1305 under
-  `blake3::derive_key("rss v1 collection key", V ‖ cid)`. V is the persona's
+  `blake3::derive_key("clover-reader v1 collection key", V ‖ cid)`. V is the persona's
   vault key, described below. The associated data is
   `params ‖ version ‖ visibility ‖ vault id`.
 - **Public** (`visibility = 1`): the payload is plaintext CBOR.
@@ -184,12 +188,12 @@ Collection { v: 1, title, description,
 ### Vault key and devices
 
 Each persona has random 32-byte **vault keys** V, each named by its id
-`blake3::derive_key("rss v1 vault id", V)[..8]`. The first device the persona
+`blake3::derive_key("clover-reader v1 vault id", V)[..8]`. The first device the persona
 signs in on generates one in the page. Each device keeps the vault keys it holds
 (its keyring) in its own delegate (§6).
 
 Vault keys reach other devices through a **devices** contract, one per persona
-(`rss_core::devices`):
+(`clover_reader_core::devices`):
 
 ```
 Params: CBOR { persona: [u8; 32], app_path: String, cid: "devices" }
@@ -201,7 +205,7 @@ body:   Device { cert }                       // an app key joins
 ```
 
 - **Rules.** Every record is signed by its `by` key over
-  `"rss-devices-v1" ‖ params ‖ by ‖ body`. A `Device` record's key must be the
+  `"clover-reader-devices-v1" ‖ params ‖ by ‖ body`. A `Device` record's key must be the
   one its certificate names (`owner_app_key`); every other record must be signed
   by a device. A `Revoke` is only valid from a device whose newest certificate
   is **newer** than the revoked one's: a stolen device can't remove the devices
@@ -280,7 +284,7 @@ private versions remain only as ciphertext.
 - Each public collection shows its owner's Viso name and avatar, read from the
   persona's Viso contract (as in freewiki).
 
-## 6. Local state: `rss-delegate`
+## 6. Local state: `clover-reader-delegate`
 
 This follows the `clover-settings` pattern: committed wasm, keys scoped per web app,
 and Export / Import.
@@ -299,7 +303,7 @@ and Export / Import.
 Read marks stay local. Syncing them across nodes would need an encrypted state
 collection, which is not planned yet.
 
-## 7. Clearnet helper (`rss-bridge`) — documented, not built
+## 7. Clearnet helper (`clover-reader-bridge`) — documented, not built
 
 The UI can't reach the web (§1). Until the helper exists, clearnet sources can
 still be added and they show up in collections, including public ones. They are
@@ -364,7 +368,7 @@ helper (§7) comes later, on request.
 
 - Dev shell: clover-search's (`nix develop ~/clover-search`), which pins dx
   0.7.10 and wasm-bindgen-cli 0.2.118.
-- `cargo test`: rss-core (collections, devices, sealing, sources), both
+- `cargo test`: clover-reader-core (collections, devices, sealing, sources), both
   contracts through their interface, the delegate. Feed extraction is tested in
   clover-extract.
 - `scripts/build-wasm.sh`: rebuilds the contract and delegate wasm in
@@ -374,8 +378,12 @@ helper (§7) comes later, on request.
   `freenet local` node: sign-in (the test plays Viso), vault key and home,
   a website source with autodiscovery and both kinds of dates, read and star,
   a collection made public, the persona page, and everything after a reload.
+- `scripts/e2e-network.sh [app id]`: a read-only Playwright test against your own
+  node and the deployed app: it opens the Freenet blog's real feed
+  (`freenet:CaK7kGohya2cLhoXQTLgBsrjDVLZKszD6ktexjRSaXCf/index.xml`) without
+  signing in.
 - `deploy-tool deploy` publishes the UI (`deploy.toml`, project id
-  `rss-reader`): keep the key, or the app path and every collection move.
+  `clover-reader`): keep the key, or the app path and every collection move.
 
 ## 10. Open questions
 

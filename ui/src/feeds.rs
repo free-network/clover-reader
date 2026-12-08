@@ -8,7 +8,7 @@ use clover_extract::classify::{self, Kind, Resolved};
 use clover_extract::feed::{self, TsSource};
 use clover_extract::{freenames, read, website, Doc};
 use dioxus::prelude::*;
-use rss_core::source::Source;
+use clover_reader_core::source::Source;
 
 use crate::marks::{self, Kept};
 use crate::{local, node, util};
@@ -22,7 +22,7 @@ const FUTURE_SLACK_MS: u64 = 24 * 3600 * 1000;
 pub enum Status {
     Loading,
     Ready,
-    /// Clearnet: listed, not fetched (rss-bridge is not built, DESIGN.md §7).
+    /// Clearnet: listed, not fetched (clover-reader-bridge is not built, DESIGN.md §7).
     Clearnet,
     Failed(String),
 }
@@ -373,7 +373,7 @@ fn page_lookups(items: &[Item], m: &marks::Marks) -> Vec<(String, String, String
         .filter_map(|i| {
             let rest = i.doc.link.strip_prefix("freenet:")?.trim_start_matches('/');
             let (id, path) = rest.split_once('/').unwrap_or((rest, ""));
-            if !rss_core::source::is_contract_id(id) {
+            if !clover_reader_core::source::is_contract_id(id) {
                 return None;
             }
             let path = path.split(['?', '#']).next().unwrap_or("");

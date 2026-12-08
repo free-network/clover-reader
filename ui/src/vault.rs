@@ -5,9 +5,9 @@
 //! and wraps every vault key it holds to every active device that lacks it.
 
 use dioxus::prelude::*;
-use rss_core::devices::{Body, Record, State as Devices};
-use rss_core::seal::{self, Keyring};
-use rss_core::{Params, DEVICES};
+use clover_reader_core::devices::{Body, Record, State as Devices};
+use clover_reader_core::seal::{self, Keyring};
+use clover_reader_core::{Params, DEVICES};
 
 use crate::identity::{self, Identity};
 use crate::{local, node, problem, store, util};
@@ -17,7 +17,7 @@ pub static DEVICES_STATE: GlobalSignal<Option<Devices>> = Global::new(|| None);
 /// The network holds the devices contract (so writes update it).
 static EXISTS: GlobalSignal<bool> = Global::new(|| false);
 
-pub static DEVICES_WASM: &[u8] = include_bytes!("../contracts/rss_devices_contract.wasm");
+pub static DEVICES_WASM: &[u8] = include_bytes!("../contracts/clover_reader_devices_contract.wasm");
 const KEYRING_KEY: &str = "vault";
 
 pub fn params(me: &Identity) -> Vec<u8> {
@@ -43,6 +43,8 @@ pub async fn start(me: Identity) {
                 .filter_map(|(k, v)| Some((k.try_into().ok()?, v.try_into().ok()?)))
                 .collect();
             KEYRING.write().extend(ring);
+            // collections that arrived before the keyring can be opened now
+            store::reopen();
         }
         Ok(None) => {}
         Err(e) => problem(format!("could not read the vault keys: {e}")),
@@ -156,7 +158,7 @@ async fn write(me: &Identity, state: &Devices) {
 }
 
 /// Revokes another device: only one with an older delegation than ours.
-pub async fn revoke(app_key: rss_core::Key) {
+pub async fn revoke(app_key: clover_reader_core::Key) {
     let Some(me) = identity::me() else { return };
     let Some(mut state) = DEVICES_STATE.peek().clone() else { return };
     let r = Record::sign(&params(&me), Body::Revoke { app_key }, &me.app_key());
@@ -178,7 +180,7 @@ pub fn export() -> Vec<(String, String)> {
 pub async fn import(keys: Vec<(String, String)>) -> Result<(), String> {
     let mut ring = KEYRING.peek().clone();
     for (k, v) in keys {
-        let v: [u8; 32] = rss_core::unhex(&v).and_then(|b| b.try_into().ok()).ok_or("bad vault key")?;
+        let v: [u8; 32] = clover_reader_core::unhex(&v).and_then(|b| b.try_into().ok()).ok_or("bad vault key")?;
         if util::hex(&seal::vault_id(&v)) != k {
             return Err("a vault key does not match its id".into());
         }

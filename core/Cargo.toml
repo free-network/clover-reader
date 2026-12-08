@@ -1,6 +1,6 @@
 [package]
-name = "rss-core"
-description = "rss-reader's collections, devices and sealing (DESIGN.md §5), shared by the contracts and the UI"
+name = "clover-reader-core"
+description = "clover-reader's collections, devices and sealing (DESIGN.md §5), shared by the contracts and the UI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,7 +21,7 @@ curve25519-dalek = { version = "4", optional = true }
 client = ["dep:chacha20poly1305", "dep:curve25519-dalek"]
 
 [dev-dependencies]
-rss-core = { path = ".", features = ["client"] }
+clover-reader-core = { path = ".", features = ["client"] }
 viso-auth = { workspace = true, features = ["fixtures"] }
 ed25519-dalek = { workspace = true, features = ["rand_core"] }
 rand.workspace = true

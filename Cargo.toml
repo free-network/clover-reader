@@ -18,8 +18,8 @@ ed25519-dalek = { version = "2", default-features = false }
 # 0.12.x, as clover-extract: an app must hold exactly one stdlib version.
 freenet-stdlib = { version = "0.12.2" }
 viso-auth = { git = "https://github.com/free-network/viso-auth", rev = "4ac34428446a29061fc072ce4194e730bb35641f" }
-rss-core = { path = "core" }
-rss-delegate = { path = "delegate", default-features = false }
+clover-reader-core = { path = "core" }
+clover-reader-delegate = { path = "delegate", default-features = false }
 rand = "0.8"
 
 [profile.release]
@@ -30,9 +30,9 @@ panic = "abort"
 
 # Contracts and the delegate are stripped: their bytes fix their keys. The UI
 # is not: wasm-bindgen needs its `target_features` section.
-[profile.release.package.rss-collection-contract]
+[profile.release.package.clover-reader-collection-contract]
 strip = true
-[profile.release.package.rss-devices-contract]
+[profile.release.package.clover-reader-devices-contract]
 strip = true
-[profile.release.package.rss-delegate]
+[profile.release.package.clover-reader-delegate]
 strip = true

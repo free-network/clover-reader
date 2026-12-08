@@ -1,4 +1,4 @@
-# rss-reader
+# clover-reader
 
 Freenet-based feed reader with private/public collections. Design: [DESIGN.md](DESIGN.md).
 

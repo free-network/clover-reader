@@ -17,7 +17,7 @@ pub fn random<const N: usize>() -> [u8; N] {
 }
 
 pub fn hex(b: &[u8]) -> String {
-    rss_core::hex(b)
+    clover_reader_core::hex(b)
 }
 
 /// `origin + pathname`: what a Viso sign-in is bound to.
@@ -162,5 +162,5 @@ pub fn link_href(link: &str) -> Option<(String, bool)> {
     let rest = l.strip_prefix("freenet:").or_else(|| l.strip_prefix("freenet://"))?;
     let rest = rest.trim_start_matches('/');
     let (id, _) = rest.split_once('/').unwrap_or((rest, ""));
-    rss_core::source::is_contract_id(id).then(|| (format!("{}/v1/contract/web/{rest}", node_origin()), false))
+    clover_reader_core::source::is_contract_id(id).then(|| (format!("{}/v1/contract/web/{rest}", node_origin()), false))
 }
