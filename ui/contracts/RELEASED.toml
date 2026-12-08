@@ -1,0 +1,5 @@
+# The code hashes of the published release (DESIGN.md §5 "Upgrades").
+# The migration guard test checks a rebuilt wasm against these.
+# web container 74GCZ122m8rqodD3NH66jQk6gwYiCQHX9p8H2sfUw2us, released 2026-12-08
+collection = "EUxYZn8qJFnUeAdHM6qrLgRCEZKLy2oU1XXMDsp9vQ9R"
+delegate = "qjAuPUjjoPP6PeFkN8wGtGXAj4ResUNPMnerWUaqAXn"
