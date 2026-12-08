@@ -1,15 +1,18 @@
-# rss-reader — design (draft)
+# rss-reader — design
 
 A feed reader that runs as a Freenet web app. It follows RSS / Atom / JSON feeds
-that live in Freenet contracts and, only if the user turns it on, feeds on the
-clearnet. Follows are grouped in **collections**, which are either **private**
-(encrypted, readable only by their owner) or **public** (readable and followable
-by anyone). A private collection can be made public. A public one can never be
-made private again.
+and native Freenet apps (Freebird, River, Radica, asocial) found in Freenet
+contracts, plus clearnet feeds once the clearnet helper (§7, not built yet)
+exists. Follows are grouped in **collections**. A collection is either
+**private**, meaning it is encrypted and only its owner can read it, or
+**public**, meaning anyone can read and follow it. A private collection can be
+made public. A public collection can never go back to private. Each collection
+belongs to the owner's **Viso persona**, and the user signs in with
+[viso-auth](https://github.com/free-network/viso-auth) (`~/viso-auth`).
 
-Feed and page parsing reuses `clover-extract` from `~/clover-search`. Its `Doc`
-already carries title, text, author, timestamp, link and attachments, it builds
-for wasm, and `clover-ui`'s reader already renders it safely.
+Parsing reuses `clover-extract` from `~/clover-search`, and feed support is added
+there (§4). Its `Doc` already carries title, text, author, timestamp, link and
+attachments. It builds for wasm, and `clover-ui`'s reader already renders it safely.
 
 ## 1. Platform constraints
 
@@ -17,80 +20,137 @@ These come from clover-search DESIGN §1 and §6, and they shape the design.
 
 | Fact | Consequence |
 |---|---|
-| A web app runs in a sandboxed iframe whose only connection is the local node's WS API (opaque origin, no localStorage, node CSP) | The UI can't fetch clearnet feeds, so clearnet needs a native helper (§7). Local state goes in a delegate (§6) |
-| Contracts do no I/O and don't parse anything for clients | Feeds are parsed in the client, by `clover-extract` compiled to wasm |
-| ~1 MB is the practical state size, and anything nobody reads is dropped | A collection is a single small contract. The owner's node stays subscribed to its own collections |
-| A connection gets 500 subscriptions | The UI subscribes to the feed contracts it shows and GETs the rest when they're opened |
-| A delegate's key is the hash of its wasm | Commit the delegate wasm and keep a legacy-delegate list, as `clover-settings` does |
+| A web app runs in a sandboxed iframe that can only reach the local node's WS API. The iframe has an opaque origin, no localStorage, and the node's CSP | The UI can't fetch clearnet feeds, so clearnet needs a native helper (§7). Local state goes in a delegate (§6) |
+| Contracts do no I/O, have no clock, and can't read other contracts | Feeds are parsed by the client. The collection contract checks the owner's delegation from the parameters and the state alone (viso-auth works offline) |
+| About 1 MB is the practical state size, and anything nobody reads gets dropped | A collection is one small contract. The owner's node stays subscribed to its own collections |
+| A connection gets 500 subscriptions | The UI subscribes to the feeds it shows and GETs the rest when they're opened |
+| A delegate's key is the hash of its wasm, and a delegate has no RNG | The delegate wasm is committed and old delegates are kept in a legacy list (as in `clover-settings`). The page generates keys and the delegate stores them (as in freewiki) |
 
 ## 2. Components
 
 | Crate / place | Role |
 |---|---|
-| `clover-extract::feed` (upstream, in clover-search) | Turns feed bytes into `Doc`s (§4). Adds page timestamps to `website.rs` |
-| `rss-core` | Collection model (CBOR), key derivation, seal/open, source URIs, timestamp resolution. Used by the UI (wasm) and the bridge |
-| `collection-contract` (in `~/freenet-shared`, next to `signed-shard-contract`) | A signed, versioned collection state with a one-way private→public flag (§5) |
-| `rss-delegate` | Holds the seed, settings, read/starred marks and first-seen times (§6) |
-| `rss-ui` | Dioxus 0.7.10 web app (same version pin as clover-ui), deployed with `deploy-tool` |
-| `rss-bridge` | Optional native binary that fetches clearnet feeds into encrypted mirror contracts (§7) |
+| `clover-extract::feed` (upstream, in clover-search) | Turns feed bytes into `Doc`s (§4). Also adds page timestamps to `website.rs` and a `feed` kind, so clover-search indexes feeds |
+| `rss-core` | Collection model (CBOR), source URIs, seal/open, the timestamp chain. Used by the UI (wasm) and later by the helper |
+| `collection-contract` | Signed by the persona's app key, versioned, private→public one way (§5) |
+| `rss-delegate` | Holds the app key, the Viso certificate, read/starred marks and first-seen times (§6) |
+| `rss-ui` | Dioxus 0.7.10 web app (the same pin as clover-ui), deployed with `deploy-tool` |
+| `rss-bridge` | Clearnet helper. **Documented only, not built** (§7) |
 
-## 3. Feed sources
+## 3. Sources
 
 ```
-freenet:<contract>/<path>   a file inside a web container (website::read_file)
-freenet:<contract>          a contract whose whole state is the feed
+freenet:<contract>/<path>   a feed file inside a web container (website::read_file)
+freenet:<contract>          a contract whose whole state is a feed, or a native app contract
 freenet:<name>/<path>       FreeNames, resolved with clover_extract::freenames
-https://…                   clearnet, fetched only when enabled (§7)
+https://…                   clearnet: stored and listed, but fetched only by rss-bridge (§7)
 ```
 
-For a Freenet source, the UI GETs the contract with its code. If the state has the
-web container layout, it reads the file at `<path>`; otherwise it parses the whole
-state. Updates arrive through a subscription, so there's no polling.
+The UI GETs a Freenet source together with its code and classifies it with
+`clover_extract::classify`. What happens next depends on the kind:
 
-**Autodiscovery.** For a bare website contract, the UI looks for
-`<link rel="alternate" type="application/{rss,atom,feed}+xml|json">` in `index.html`,
-then tries `feed.xml`, `rss.xml`, `atom.xml`, `index.xml` and `feed.json`.
+- **Web container**: read the file at `<path>` and parse it as a feed (§4).
+- **Bare feed state** (the new `feed` kind): parse it as a feed.
+- **Native app**: run `clover_extract::read` for that kind. This covers Freebird
+  author feeds, River rooms, Radica feeds and asocial threads. Those extractors
+  already set `ts`, `author` and `reply_to`, so their items go into the same
+  timeline. Replies are threaded with `read::thread`.
 
-## 4. Extraction
+Updates arrive through a subscription, so nothing is polled.
 
-`feed-rs` 2.4 parses RSS 0.9x/1.0/2.0, Atom, JSON Feed, Media RSS and iTunes. It has
-a lenient timestamp parser, which can be replaced, and an `id_generator`, which can
-also be replaced. Each entry maps to a `clover_extract::Doc`:
+**Autodiscovery.** For a bare website contract, the UI first looks in `index.html`
+for `<link rel="alternate" type="application/{rss,atom,feed}+xml|json">`. If there
+isn't one, it tries `feed.xml`, `rss.xml`, `atom.xml`, `index.xml` and `feed.json`.
 
-- **`item_key`**: the guid or `atom:id`. If the entry has neither, use
-  `blake3(link ‖ title)` from our own `id_generator` (the default uses uuid, which
-  isn't stable). The key has to stay the same across fetches because read marks
-  and dedup depend on it.
-- **`title`, `text`**: `content` if present, otherwise `summary`, cleaned with
-  ammonia and rendered with `clover_extract::rich` (no HTML is injected).
-- **`author`**: the entry's author, otherwise the feed's author.
+## 4. Feed extraction (`clover_extract::feed`)
+
+`feed-rs` 2.4 parses RSS 0.9x/1.0/2.0, Atom, JSON Feed, Media RSS and iTunes. Its
+timestamp parser (lenient by default) and its `id_generator` can both be replaced.
+Each entry becomes a `Doc`:
+
+- **`item_key`**: the guid or `atom:id`. If the entry has neither, it is
+  `blake3(link ‖ title)`, from our own `id_generator`. The default generator uses
+  uuid, which isn't stable. The key must not change between fetches, because read
+  marks and dedup depend on it.
+- **`title`, `text`**: `content` if there is any, otherwise `summary`. It is
+  cleaned with ammonia and rendered with `clover_extract::rich`, so no HTML is
+  injected.
+- **`author`**: the entry's author, otherwise the feed's.
 - **`link`**: resolved against `xml:base`, then the feed's link, then the source URI.
 - **`attachments`**: enclosures, `media:content` and thumbnails.
 
-**Timestamps (the "properly" part).** The reader keeps
-`Item { doc, ts_source, updated, first_seen }`. `doc.ts` is the first value found in
-this chain:
+**Timestamps.** The reader keeps `Item { doc, ts_source, updated, first_seen }`.
+`doc.ts` is the first of these that exists:
 
-1. The entry's published date (`pubDate`, `atom:published`, `dc:date`, `date_published`).
-2. The entry's `updated` date (also stored separately as `updated`, to show an "edited" marker).
-3. If the entry links to a Freenet website page, that page's own date:
-   `article:published_time`, JSON-LD `datePublished`, `<time datetime>` inside
-   `<article>`, or `<meta name="date">`. This goes into `website.rs`, which today
-   sets `ts: None` for every page, so clover-search's results get dates too.
-4. The time this reader first saw the item. It's labelled "seen" and never shown
-   as a publish date.
+1. The entry's published date: `pubDate`, `atom:published`, `dc:date` or `date_published`.
+2. The entry's `updated` date. It is also stored separately as `updated`, which
+   shows an "edited" marker.
+3. The linked Freenet page's own date: `article:published_time`, JSON-LD
+   `datePublished`, `<time datetime>` inside `<article>`, or `<meta name="date">`.
+   This is added to `website.rs`, which today sets `ts: None` for every page, so
+   clover-search results get dates too.
+4. The time this reader first saw the item. It is labelled "seen" and is never
+   shown as a publish date.
 
-The parser is feed-rs's lenient one, plus a fallback built from fixtures for the
-cases it misses: zone abbreviations beyond RFC 822 (CEST, …), dates without a time
-zone (read as UTC and flagged), and localized month names. A date more than 24 h
-in the future is still shown, but the item is sorted by its first-seen time. Items
-that drop out of a feed are kept, because a feed is only a window onto recent items.
+Dates are parsed by feed-rs's lenient parser, plus a fallback for the cases it
+misses, built from fixtures. Those cases are zone abbreviations beyond RFC 822
+(CEST, …), dates with no time zone (read as UTC and flagged), and localized month
+names. A date more than 24 h in the future is still shown, but the item sorts by
+its first-seen time. Items that drop out of a feed are kept, because a feed only
+shows recent items.
 
-**Tests.** Snapshot `(item_key, ts, ts_source)` against a fixture corpus:
-WordPress, Blogger, Hugo, Jekyll, Mastodon, YouTube Atom, Substack, podcasts, plus
-broken and dateless feeds.
+**Tests.** Snapshot `(item_key, ts, ts_source)` across a fixture corpus: WordPress,
+Blogger, Hugo, Jekyll, Mastodon, YouTube Atom, Substack, podcasts, plus broken
+and dateless feeds.
 
-## 5. Collections
+clover-search's `AGENTS.md` asks for new decisions to be logged in its DESIGN.md
+§11. The `feed` kind and page timestamps go there too.
+
+## 5. Identity and collections
+
+### Sign-in (viso-auth, the same flow as freewiki)
+
+1. The page generates an Ed25519 **app key**, and the delegate stores it.
+2. "Sign in with Viso": the page redirects to
+   `?connect=v1&challenge=wd1.<app key hex>.<nonce>&return=<app url>`.
+3. Viso answers with `?viso=ok&pk&sig&challenge&ts`.
+4. The page burns the nonce, checks that `ts` is within ±10 min, and keeps the
+   `wd1.` **certificate**. The delegate stores it.
+
+`app_path` is `/v1/contract/web/<web-container id>/`. The certificate binds the app
+key to this app only.
+
+Writing your own collections needs no badge: the contract uses
+`viso_auth::owner_app_key`. A public collection may attach a `Credential` with a
+PoH or ghostkey badge. Followers then see "verified person (github)" next to it.
+This is shown to them but never required.
+
+### Contract
+
+```
+Params: CBOR { persona: [u8; 32], app_path: String, cid: [u8; 16] }
+State:  CBOR { version: u64, cert: Cert, visibility: u8, payload: bytes,
+               badge: Option<Badge>, sig: [u8; 64] }
+```
+
+- **Validate.** `owner_app_key(persona, app_path, cert)` gives the app key. That
+  key must have signed `params ‖ version ‖ visibility ‖ payload` (`verify_strict`).
+  If `badge` is present, it must pass `Credential::check`.
+- **Update.** The new state needs a higher version. **If the current state is
+  public, any private state is rejected.** Every peer enforces this, not only
+  our UI.
+- **Merge.** The highest version wins. On a tie, the lexicographically larger
+  `sig` wins, so all peers converge, as with `signed-shard-contract`.
+- **Size.** The payload is capped at 512 KB. 1000 feeds take about 100 KB.
+- **Dependencies.** The contract links viso-auth, which pulls in `viso-core` (AGPL)
+  and freenet-stdlib 0.8 next to 0.12, the same as freewiki's contracts. rss-reader
+  is therefore AGPL-3.0-or-later.
+
+A collection's contract id comes from the persona and its `cid`. Anyone can see
+that a persona owns a given collection, including a private one, but only the
+owner can read a private one. This linking to the persona is deliberate.
+
+### Payload
 
 ```
 Collection { v: 1, title, description,
@@ -98,120 +158,134 @@ Collection { v: 1, title, description,
              follows: [collection contract id] }
 ```
 
-**Keys.** Everything derives from one 32-byte user seed. A collection gets a random
-16-byte `cid`, and from it:
+- **Private** (`visibility = 0`): the payload is XChaCha20-Poly1305
+  `nonce ‖ ciphertext`. The key is HKDF(app key secret, "rss v1 collection" ‖ cid),
+  and the associated data is `params ‖ version ‖ visibility`.
+- **Public** (`visibility = 1`): the payload is plaintext CBOR.
 
-- signing key = HKDF(seed, "rss v1 collection ed25519" ‖ cid)
-- content key = HKDF(seed, "rss v1 collection key" ‖ cid)
+Because the key is derived from the app key, moving private collections to
+another node means moving the app key, through the delegate's Export / Import
+(§6). Signing in fresh on a new node creates a new app key. That node can then
+write public collections but can't read private ones, and the UI says so and
+offers Import.
 
-Each collection therefore has its own key. Two collections can't be tied to the
-same user, and making one public reveals nothing about the others.
+### Fixed collections per persona
 
-**`collection-contract`** is `signed-shard-contract` plus a visibility byte:
+- **home** (`cid = "home"`, always private). It holds the user's own follows and
+  the list of their other collections' `cid`s. The UI never offers to make it
+  public.
+- **index** (`cid = "index"`, always public). It holds the persona's public
+  collections as `follows`. It is written whenever a collection is made public or
+  removed. `#p=<persona>` shows it, so you can follow a person through Viso.
 
-- Params: `[collection vk: 32]`
-- State: `[version u64 BE][sig 64][visibility u8][payload]`
-- The signature is ed25519 `verify_strict` over `params ‖ version ‖ visibility ‖ payload`.
-- `visibility = 0` (private): the payload is XChaCha20-Poly1305
-  `nonce ‖ ciphertext` under the content key, with AAD = `params ‖ version ‖ visibility`.
-- `visibility = 1` (public): the payload is plaintext CBOR.
-- An update needs a higher version. **If the current state is public, any
-  private state is rejected.** Every peer enforces this, not only our UI.
-- Merge order is the same as signed-shard. The payload is capped at 512 KB, which
-  holds about 1000 feeds in roughly 100 KB.
+### Making a collection public
 
-**Making a collection public** re-signs the same contract with
-`visibility = 1`, so the contract id doesn't change. Before doing it, the UI shows
-everything that will become public: feeds, including clearnet URLs, and follows.
-Any follows that point at the user's own private collections are offered for
-removal, because their ids would otherwise be published. The user can later
-publish an empty public tombstone, but can't make the collection private again,
-and followers who already have it keep their copy. Earlier private versions stay
-as ciphertext, and the key is never published.
+The collection is re-signed with `visibility = 1`, and the contract id stays the
+same. Before that, the UI shows everything that will become public: feeds,
+including clearnet URLs, and follows. Any follows of the user's own private
+collections are offered for removal, because their ids would be published
+otherwise. The collection is then added to **index**.
 
-**Following.**
+Afterwards the user can publish an empty public tombstone, but can never make the
+collection private again. Followers who already have it keep their copy. Earlier
+private versions remain only as ciphertext.
 
-- On first run the user gets a private **home** collection with
-  `cid = HKDF(seed, "home")`. It's deterministic, so the seed alone restores everything.
-- Following a feed adds it to a private collection (home by default).
+### Following
+
+- Following a source adds it to a private collection, home by default.
 - Following a collection adds its contract id to `follows`. A public collection
-  may follow other collections too, which makes curated aggregators possible.
-- The timeline is the union of the user's own feeds and the feeds of followed
-  collections. Follows are resolved transitively up to depth 3, keeping a set of
-  visited ids so cycles stop.
-- Clearnet feeds inside a followed collection are listed but not fetched unless
-  clearnet is enabled.
+  can follow collections too, which lets people build curated aggregators.
+- The timeline is the union of the user's own sources and the sources of followed
+  collections. Follows are resolved transitively up to depth 3, and a visited set
+  stops cycles.
+- Each public collection shows its owner's Viso name and avatar, read from the
+  persona's Viso contract (as in freewiki).
 
 ## 6. Local state: `rss-delegate`
 
 This follows the `clover-settings` pattern: committed wasm, keys scoped per web app,
 and Export / Import.
 
-- **Stores**: the seed, settings (`clearnet`, default `false`), read and starred
-  marks, and first-seen times. First-seen times are pruned when an item has been
-  gone from its feed for 90 days.
-- **Not stored**: items. They're re-extracted from the node, which already holds
-  the subscribed states.
-- **Export**: a JSON file holding the seed, settings and marks. Importing the seed
-  on another node restores every collection, starting from home.
+- **Stored**: the app key, the certificate, read and starred marks, and first-seen
+  times. A first-seen time is pruned 90 days after its item has left the feed.
+- **Not stored**: items. They are extracted again from the subscribed states the
+  node already holds.
+- **Export**: a JSON file with the app key, the certificate and the marks. It is
+  the way to take private collections to another node.
 
-Read marks are local only, for now. Syncing them would need an encrypted
-state contract.
+Read marks stay local. Syncing them across nodes would need an encrypted state
+collection, which is not planned yet.
 
-## 7. Clearnet (opt-in)
+## 7. Clearnet helper (`rss-bridge`) — documented, not built
 
-The UI can't reach the web (§1), so clearnet goes through `rss-bridge`, a native
-Rust binary on the user's machine.
+The UI can't reach the web (§1). Until the helper exists, clearnet sources can
+still be added and they show up in collections, including public ones. They are
+marked "clearnet — not fetched" and produce no items.
 
-- It runs only when the user both sets `clearnet = true` and starts the bridge.
-  Otherwise clearnet feeds show as "clearnet — disabled". Every clearnet fetch
-  exposes the user's IP and their interest in that feed to the site; the toggle's
-  dialog says so.
-- The bridge reads the seed from the delegate's export file. It decrypts the
-  user's collections to find clearnet URLs and fetches them with reqwest:
-  https only, ETag / If-Modified-Since, honouring `ttl` / `skipHours`, at most
-  one request per host per 15 min, 5 MB cap, 30 s timeout, at most 5 redirects.
-  An optional proxy setting (e.g. Tor SOCKS5) is available.
-- Each feed's raw bytes go into a **mirror**. A mirror is a private
-  `collection-contract` state whose key comes from HKDF(seed, "rss v1 mirror" ‖ url).
-  The network sees only ciphertext, and the UI reads mirrors like any Freenet
-  source, so there's a single extraction path.
-- **Public mirrors** (later, off by default): the owner of a public collection
-  could let their bridge publish plaintext mirrors, so followers without clearnet
-  still get the items. This republishes third-party content, so it's the user's
-  call.
+The planned helper:
+
+- **Activation.** A native Rust binary on the user's machine. It fetches only when
+  the user both turns on a `clearnet` setting and runs the helper. The dialog for
+  that setting warns that each fetch reveals the user's IP and their interest in
+  the feed to the site.
+- **Keys.** It reads the app key and certificate from the delegate's export file.
+  It decrypts the user's collections to collect clearnet URLs.
+- **Fetching** (reqwest):
+  - https only
+  - ETag / If-Modified-Since, honouring `ttl` / `skipHours`
+  - at most one request per host every 15 min
+  - a 5 MB cap, a 30 s timeout, at most 5 redirects
+  - an optional proxy (e.g. Tor SOCKS5)
+- **Mirrors.** It writes each feed's raw bytes to a private `collection-contract`
+  state with `cid = blake3(url)[..16]`. The network sees only ciphertext. The UI
+  reads mirrors like any other Freenet source, so there is one extraction path.
+- **Public mirrors** (off by default). The owner of a public collection could let
+  their helper publish plaintext mirrors, so followers without clearnet still get
+  the items. This republishes third-party content, so it is the user's call.
 
 ## 8. UI
 
-- Built like clover-ui: node connection with reconnect, a Web Worker for decoding
-  large archives, the `rich` renderer, and sandboxed `srcdoc` iframes for HTML content.
-- **Sidebar**: collections (🔒 private, 🌐 public) and their feeds, with unread counts.
-- **Timeline**: sorted by `ts`. Each item shows where its date came from
-  ("seen" or "edited").
-- **Add feed**: paste a `freenet:`, FreeNames or `https:` address, with autodiscovery.
-- **Collection page**: "Make public…", which needs an irreversible confirmation;
-  a share link `#c=<contract id>`; and a Follow button.
+The UI works like clover-ui:
+
+- The node connection reconnects on its own.
+- A Web Worker decodes large archives.
+- Text goes through the `rich` renderer, and HTML content goes in sandboxed
+  `srcdoc` iframes.
+
+Screens:
+
+- **Header**: "Sign in with Viso", then the persona's name and avatar.
+- **Sidebar**: collections (🔒 private, 🌐 public) and their sources, with unread counts.
+- **Timeline**: sorted by `ts`. It shows where each date came from ("seen" or
+  "edited") and threads native-app replies.
+- **Add source**: takes a `freenet:` address, a FreeNames address or an `https:`
+  URL, and runs autodiscovery.
+- **Collection page**: "Make public…" with an irreversible confirmation, a share
+  link `#c=<contract id>`, a Follow button, and the owner's Viso profile and badge.
 
 ## 9. Build order
 
-1. `clover-extract::feed` and page timestamps in `website.rs`, with the fixture corpus (clover-search repo).
-2. `rss-core`: model, keys, seal/open and timestamp chain, with tests.
-3. `collection-contract` in freenet-shared, with tests for the one-way rule and for merge convergence.
+1. `clover-extract`: a `feed` module and `feed` kind, page timestamps in
+   `website.rs`, and the fixture corpus (in the clover-search repo).
+2. `rss-core`: model, seal/open and the timestamp chain, with tests.
+3. `collection-contract`: tests for the owner cert, the one-way rule and merge
+   convergence.
 4. `rss-delegate`.
-5. UI: home collection, Freenet feeds, timeline, reader.
-6. Collections: create, follow, make public.
-7. `rss-bridge` and clearnet mirrors.
+5. UI: Viso sign-in, home collection, Freenet feeds, timeline and reader.
+6. Collections: create, follow, make public, the index and persona pages.
+7. Native app sources through `clover_extract::read`.
 8. Deploy with `deploy-tool`.
 
-## 10. Open questions (proposed default in bold)
+The clearnet helper (§7) comes later, on request.
 
-1. Clearnet: **native bridge + encrypted mirror contracts**, or make the whole
-   reader a native (Dioxus desktop) app that fetches directly?
-2. Native Freenet kinds (Freebird authors, River rooms, Radica, asocial threads)
-   as followable sources? They're nearly free through `clover_extract::read`.
-   **Yes, after step 6.**
-3. Depth of transitive follows: **3**.
-4. Where the feed module lives: **upstream in clover-extract**, so clover-search
-   can index feeds too, or only in this repo?
-5. Collection identity: **per-collection keys, unlinkable**, or one user key shown
-   as the author of every public collection?
+## 10. Open questions
+
+- Multi-device without Export / Import: wrap the content key to every enrolled app
+  key, as freewiki's private sites do.
+
+## 11. Decisions log
+
+- 2026-12-08: the clearnet helper is documented but not built for now.
+- 2026-12-08: native Freenet app kinds are followable sources.
+- 2026-12-08: feed extraction lives upstream in `clover-extract`.
+- 2026-12-08: collections are linked to the user's Viso persona, and sign-in uses viso-auth.
