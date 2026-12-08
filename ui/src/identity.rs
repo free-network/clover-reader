@@ -1,16 +1,21 @@
 //! Who is signed in (DESIGN.md §5 "Sign-in"), as in freewiki: the app key is
 //! made here, Viso signs the challenge `wd1.<app key>.<nonce>` for this app's
-//! URL, and the callback's proof becomes the certificate. Profiles and badges
-//! come from personas' Viso identity contracts. Kept in the delegate.
+//! URL, and the callback's proof becomes the certificate. With `key=v1` the
+//! nonce is a one-time X25519 key, and Viso returns this app's secret sealed
+//! to it (`#esk=…`): the same on every device of the persona, it gives the vault
+//! key private collections are sealed with. Profiles and badges come from
+//! personas' Viso identity contracts. Kept in the delegate.
 
 use std::collections::BTreeMap;
 
 use dioxus::prelude::*;
+// app-level work (writes, lookups, saves) must outlive the view that started it
+use dioxus::core::spawn_forever;
 use ed25519_dalek::SigningKey;
 use clover_reader_core::{Badge, Cert, Credential, Key};
 use serde::{Deserialize, Serialize};
 
-use crate::{local, node, problem, util};
+use crate::{local, problem, util};
 
 pub static IDENTITY: GlobalSignal<Option<Identity>> = Global::new(|| None);
 /// Names and avatars by persona, from Viso profiles.
@@ -31,6 +36,9 @@ pub struct Identity {
     #[serde(with = "serde_bytes")]
     pub app_secret: [u8; 32],
     pub cert: Cert,
+    /// Viso's secret for this persona and app (`key=v1`).
+    #[serde(with = "serde_bytes")]
+    pub viso_secret: [u8; 32],
     /// A PoH or ghostkey badge, shown on public collections.
     pub badge: Option<Badge>,
 }
@@ -38,6 +46,11 @@ pub struct Identity {
 impl Identity {
     pub fn app_key(&self) -> SigningKey {
         SigningKey::from_bytes(&self.app_secret)
+    }
+
+    /// The key private collections are sealed with (DESIGN.md §5).
+    pub fn vault_key(&self) -> [u8; 32] {
+        clover_reader_core::viso::vault_key(&self.viso_secret)
     }
 }
 
@@ -52,6 +65,9 @@ struct Pending {
     challenge: String,
     #[serde(with = "serde_bytes")]
     app_secret: [u8; 32],
+    /// The one-time X25519 secret Viso seals the app secret to.
+    #[serde(with = "serde_bytes")]
+    x25519: [u8; 32],
     base: String,
 }
 
@@ -93,15 +109,18 @@ pub async fn start() {
     }
     // drop the callback's query from the address bar
     let l = util::window().location();
-    let clean = format!("{}{}", l.pathname().unwrap_or_default(), l.hash().unwrap_or_default());
+    // and the fragment, which held the sealed app secret
+    let clean = l.pathname().unwrap_or_default();
     if let Ok(h) = util::window().history() {
         let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&clean));
     }
+    *crate::HASH.write() = String::new();
 }
 
 pub fn set(id: Option<Identity>) {
     let persona = id.as_ref().map(|i| i.persona);
     *IDENTITY.write() = id;
+    crate::store::reopen();
     if let Some(p) = persona {
         fetch_profile(p);
     }
@@ -109,19 +128,21 @@ pub fn set(id: Option<Identity>) {
 
 /// "Sign in with Viso": a fresh app key, then Viso.
 pub fn sign_in() {
-    spawn(async {
+    spawn_forever(async {
         let app = SigningKey::from_bytes(&util::random());
-        let challenge =
-            format!("wd1.{}.{}", util::hex(app.verifying_key().as_bytes()), util::hex(&util::random::<16>()));
+        let x25519: [u8; 32] = util::random();
+        let epk = util::hex(&clover_reader_core::viso::epk(&x25519));
+        // the nonce is our one-time key: Viso's signature covers it
+        let challenge = format!("wd1.{}.{epk}", util::hex(app.verifying_key().as_bytes()));
         let base = util::base_url();
-        let p = Pending { challenge: challenge.clone(), app_secret: app.to_bytes(), base: base.clone() };
+        let p = Pending { challenge: challenge.clone(), app_secret: app.to_bytes(), x25519, base: base.clone() };
         if let Err(e) = local::put(PENDING_KEY, &p).await {
             problem(format!("could not start the sign-in: {e}"));
             return;
         }
         let ret = util::encode_uri(&base);
         util::navigate(&format!(
-            "{}/v1/contract/web/{VISO_SITE}/?connect=v1&challenge={challenge}&return={ret}",
+            "{}/v1/contract/web/{VISO_SITE}/?connect=v1&challenge={challenge}&return={ret}&key=v1&epk={epk}",
             util::node_origin()
         ));
     });
@@ -148,17 +169,26 @@ async fn finish_sign_in(q: &web_sys::UrlSearchParams) -> Result<(), String> {
     if k != app.verifying_key() {
         return Err("Viso signed for another app key".into());
     }
-    let id = Identity { persona, app_secret: pending.app_secret, cert, badge: None };
+    // Viso's app secret, sealed to our one-time key, in the fragment
+    let hash = util::window().location().hash().unwrap_or_default();
+    let esk = hash
+        .trim_start_matches('#')
+        .split('&')
+        .find_map(|p| p.strip_prefix("esk="))
+        .ok_or("Viso returned no app secret: this Viso is too old for Clover Reader")?;
+    let viso_secret = clover_reader_core::viso::open_app_secret(&pending.x25519, esk, &cert.challenge)?;
+    let id = Identity { persona, app_secret: pending.app_secret, cert, viso_secret, badge: None };
     local::put(STORE_KEY, &id).await?;
     set(Some(id));
     Ok(())
 }
 
-/// Forgets the sign-in on this node. Collections stay on the network; the
-/// vault keys stay in the delegate for the next sign-in of this persona.
+/// Forgets the sign-in on this node. Collections stay on the network, and
+/// signing in again with the persona opens them again.
 pub fn sign_out() {
     *IDENTITY.write() = None;
-    spawn(async {
+    crate::store::reopen();
+    spawn_forever(async {
         if let Err(e) = local::delete(STORE_KEY).await {
             problem(format!("could not forget the sign-in: {e}"));
         }
@@ -172,7 +202,7 @@ pub fn fetch_profile(persona: Key) {
         return;
     }
     PROFILES.write().insert(persona, Profile::default());
-    spawn(async move {
+    spawn_forever(async move {
         let Ok(pk) = ed25519_dalek::VerifyingKey::from_bytes(&persona) else { return };
         let Ok(params) = viso_core::to_cbor(&viso_core::state::IdentityParamsV1 { version: 1, pubkey: pk }) else {
             return;
@@ -229,7 +259,7 @@ fn viso_state(persona: Key, bytes: &[u8]) {
         if cred.check(&util::app_path()).is_ok() {
             me.badge = Some(badge);
             *IDENTITY.write() = Some(me.clone());
-            spawn(async move {
+            spawn_forever(async move {
                 if let Err(e) = local::put(STORE_KEY, &me).await {
                     problem(format!("could not save the badge: {e}"));
                 }
@@ -247,6 +277,3 @@ pub fn badge_label(persona: &Key, cert: &Cert, badge: &Badge) -> Option<String> 
         viso_auth::Proof::Ghostkey { .. } => Some("ghostkey".into()),
     }
 }
-
-#[allow(dead_code)]
-fn _node_is_used(_: node::Event) {}

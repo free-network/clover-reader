@@ -31,10 +31,9 @@ These come from clover-search DESIGN §1 and §6, and they shape the design.
 | Crate / place | Role |
 |---|---|
 | `clover-extract::feed` (upstream, in clover-search) | Turns feed bytes into `Doc`s (§4). Also adds page timestamps to `website.rs` and a `feed` kind, so clover-search indexes feeds |
-| `clover-reader-core` (`core/`) | Contract parameters, the collection and devices rules both contracts enforce, source URIs; feature `client`: sealing and key wrapping. Used by the contracts, the UI (wasm) and later the helper |
+| `clover-reader-core` (`core/`) | Contract parameters, the collection rules the contract enforces, source URIs; feature `client`: sealing collections and opening Viso's app secret. Used by the contract, the UI (wasm) and later the helper |
 | `clover-reader-collection-contract` (`collection-contract/`) | Signed by the persona's app key, versioned, private→public one way (§5) |
-| `clover-reader-devices-contract` (`devices-contract/`) | A persona's devices and vault key wraps (§5) |
-| `clover-reader-delegate` (`delegate/`) | Per-app key-value store: the app key, the Viso certificate, vault keys and marks (§6) |
+| `clover-reader-delegate` (`delegate/`) | Per-app key-value store: the app key, the Viso certificate and app secret, and marks (§6) |
 | `clover-reader-ui` (`ui/`) | Dioxus 0.7.10 web app (the same pin as clover-ui), deployed with `deploy-tool`; depends on `clover-extract` by path (`../clover-search`) |
 | `clover-reader-bridge` | Clearnet helper. **Documented only, not built** (§7) |
 
@@ -127,6 +126,18 @@ clover-search's `AGENTS.md` asks for new decisions to be logged in its DESIGN.md
 4. The page burns the nonce, checks that `ts` is within ±10 min, and keeps the
    `wd1.` **certificate**. The delegate stores it.
 
+The sign-in also asks Viso for this app's **secret** (`key=v1`, Viso
+`docs/dapp-integration.md` §2): the challenge's nonce is a fresh one-time X25519
+key `epk`, sent again as `&key=v1&epk=<hex>`. Viso derives the secret from the
+persona key and the app's scope (`contract/web/<web container id>`) and returns
+it sealed to `epk` in the callback's fragment, `#esk=<viso epk>.<ciphertext>`
+(X25519, HKDF-SHA256 with info `"viso connect v1 app secret"`, AES-256-GCM with
+the challenge as associated data; `clover_reader_core::viso`). The secret is the
+same on every node the persona signs in on, and no other app gets it. A Viso
+too old to answer `key=v1` fails the sign-in. ponytail: `key=v2` (an added
+ML-KEM-768 seal against harvest-now-decrypt-later) gives the same secret; add it
+when Viso's v2 is deployed widely.
+
 `app_path` is `/v1/contract/web/<web-container id>/`. The certificate binds the app
 key to this app only.
 
@@ -143,8 +154,7 @@ State:  CBOR { version: u64, cert: Cert, visibility: u8, payload: bytes,
                badge: Option<Badge>, sig: bytes }
 ```
 
-`cid` is 16 random bytes, or `"home"`, `"index"` or `"devices"` (the devices
-contract shares the parameters). Parameters must be canonical CBOR.
+`cid` is 16 random bytes, `"home"` or `"index"`. Parameters must be canonical CBOR.
 
 - **Validate.** `owner_app_key(persona, app_path, cert)` gives the app key. That
   key must have signed `"clover-reader-collection-v1" ‖ params ‖ version ‖ visibility ‖
@@ -158,7 +168,7 @@ contract shares the parameters). Parameters must be canonical CBOR.
   private state first would keep it); the order does, and every peer enforces it.
 - **Summary and delta.** The summary is `visibility ‖ version ‖ sig`; the delta
   is the whole state when it is greater, and is applied like a state.
-- **Versions.** A write uses `max(previous + 1, now in ms)`, so two devices'
+- **Versions.** A write uses `max(previous + 1, now in ms)`, so two nodes'
   writes are ordered by time. The last writer wins per collection.
 - **Size.** The payload is capped at 512 KB, about 5000 sources.
 - **Dependencies.** The contract links viso-auth, which pulls in `viso-core` (AGPL)
@@ -181,76 +191,21 @@ Collection { v: 1, title, description,
 - **Private** (`visibility = 0`): the payload is `vault id (8) ‖ nonce (24) ‖
   ciphertext`, XChaCha20-Poly1305 under
   `blake3::derive_key("clover-reader v1 collection key", V ‖ cid)`. V is the persona's
-  vault key, described below. The associated data is
+  vault key, described below, and the vault id is
+  `blake3::derive_key("clover-reader v1 vault id", V)[..8]`. The associated data is
   `params ‖ version ‖ visibility ‖ vault id`.
 - **Public** (`visibility = 1`): the payload is plaintext CBOR.
 
-### Vault key and devices
+### Vault key
 
-Each persona has random 32-byte **vault keys** V, each named by its id
-`blake3::derive_key("clover-reader v1 vault id", V)[..8]`. The first device the persona
-signs in on generates one in the page. Each device keeps the vault keys it holds
-(its keyring) in its own delegate (§6).
+The vault key is `V = blake3::derive_key("clover-reader v1 vault key", app secret)`,
+from Viso's app secret (above). Any node the persona signs in on derives the
+same V at once, so private collections open everywhere with no other device
+involved, and nothing to back up beyond the Viso seed.
 
-Vault keys reach other devices through a **devices** contract, one per persona
-(`clover_reader_core::devices`):
-
-```
-Params: CBOR { persona: [u8; 32], app_path: String, cid: "devices" }
-State:  CBOR [Record { by: app key, body, sig }], ordered by record hash
-body:   Device { cert }                       // an app key joins
-        Vault  { id, seq }                    // a vault key is announced
-        Wrap   { to, vault, epk, nonce, ct }  // a vault key sealed to a device
-        Revoke { app_key }                    // a device is removed
-```
-
-- **Rules.** Every record is signed by its `by` key over
-  `"clover-reader-devices-v1" ‖ params ‖ by ‖ body`. A `Device` record's key must be the
-  one its certificate names (`owner_app_key`); every other record must be signed
-  by a device. A `Revoke` is only valid from a device whose newest certificate
-  is **newer** than the revoked one's: a stolen device can't remove the devices
-  that replaced it. At most 64 devices and 2048 records.
-- **Merge.** The state only grows, and peers merge it as a set union. Every
-  rule only asks whether some record exists, so adding records never makes a
-  valid state invalid, and all peers converge. The summary is a hash of the
-  record ids; the delta is the whole state when they differ.
-- **Reading.** Readers ignore every record signed by a revoked device. The
-  **current** vault key is the greatest `(seq, id)` announced by a device that
-  isn't revoked. A wrap is accepted only if the key it opens to matches its id.
-- **Sealing.** V is sealed to a device's app key the way freewiki's private sites
-  do it: X25519 between the Montgomery form of the Ed25519 app key and a fresh
-  ephemeral key, then XChaCha20-Poly1305 under a BLAKE3-derived key.
-- **What each device does** whenever the devices state changes
-  (`ui/src/vault.rs`): add its own `Device` record if missing; open the wraps
-  addressed to it; if there is no current vault key, or a revoked device holds
-  a wrap of it, make a new one (`seq` = highest + 1) and wrap it to itself; then
-  wrap **every** vault key it holds to every active device that lacks it. Two
-  devices that both made a first vault key at once therefore end up holding
-  both, and agree on the current one.
-- **Adding a device.**
-  1. Device B signs in with Viso and adds its `Device` record.
-  2. The next time a device A that holds the keys is online, it wraps them to
-     B's app key.
-  3. B opens them and can read every private collection.
-
-  No confirmation step is needed. Only Viso, signing with the persona key, can
-  issue `cert_B`, and anyone who could forge that controls the persona anyway.
-  While B waits, it can write public collections, and the UI says that private
-  ones will appear once another device of the user is online.
-- **Removing a device** (Devices page, only for devices that signed in earlier).
-  1. A device adds `Revoke { app_key }`.
-  2. The revoked device held the current key, so a device makes a new one and
-     wraps it to every device that isn't revoked.
-  3. Devices re-encrypt every private collection sealed under an older key
-     with the current one.
-
-  The removed device keeps what it could already read, but nothing newer.
-- **If every device is lost**, Export / Import of the delegate (§6) is the only
-  way back. Nothing else holds V.
-
-The device list is public. Anyone can see how many devices a persona uses, which
-adds to the existing leak that a persona's private collections can be seen to
-exist.
+The cost: V can't be rotated. A node the persona ever signed in on knows V
+for good, and signing out only forgets it on that node. Revoking a node means
+losing the Viso persona itself, as with every app that relies on Viso.
 
 ### Fixed collections per persona
 
@@ -289,16 +244,14 @@ private versions remain only as ciphertext.
 This follows the `clover-settings` pattern: committed wasm, keys scoped per web app,
 and Export / Import.
 
-- **Stored**: `identity` (persona, app key, certificate, badge), `vault` (the
-  keyring), and per source `m:<blake3(uri) prefix>`: read marks, starred items
+- **Stored**: `identity` (persona, app key, certificate, Viso's app secret,
+  badge), and per source `m:<blake3(uri) prefix>`: read marks, starred items
   (whole, so they outlive the feed's window), first-seen times, and linked
   pages' dates. A first-seen time is pruned 90 days after its item has left the
   feed. `marks` lists the sources with marks, for export.
 - **Not stored**: other items. They are extracted again from the contracts.
-- **Export** (Devices page): a JSON file with the identity, the keyring and the
-  marks. It is a backup for when every device is lost. A second device normally
-  gets the vault keys through the devices contract (§5). Import checks the
-  certificate is for this app, stores everything and reloads.
+- **Export** (Account page): a JSON file with the marks, the only state that
+  lives on one node alone. Import adds them on another node.
 
 Read marks stay local. Syncing them across nodes would need an encrypted state
 collection, which is not planned yet.
@@ -315,8 +268,8 @@ The planned helper:
   the user both turns on a `clearnet` setting and runs the helper. The dialog for
   that setting warns that each fetch reveals the user's IP and their interest in
   the feed to the site.
-- **Keys.** It reads the app key, the certificate and V from the delegate's export file.
-  It decrypts the user's collections to collect clearnet URLs.
+- **Keys.** It signs in with Viso itself (`key=v1`) to get the app secret and V,
+  and decrypts the user's collections to collect clearnet URLs.
 - **Fetching** (reqwest):
   - https only
   - ETag / If-Modified-Since, honouring `ttl` / `skipHours`
@@ -341,10 +294,10 @@ web images and links open outside. Contracts are decoded on the page.
 ponytail: no Web Worker yet; add clover-ui's when a big site stalls the page.
 
 Routes live in the URL's `#…`: `all`, `starred`, `s=<source uri>`,
-`c=<collection id>`, `p=<persona hex>`, `devices`, `add`, each with an optional
+`c=<collection id>`, `p=<persona hex>`, `account`, `add`, each with an optional
 `&i=<item>` for the reader.
 
-- **Header**: "Sign in with Viso", then the persona's name and avatar, and Devices.
+- **Header**: "Sign in with Viso", then the persona's name and avatar, and Account.
 - **Sidebar**: All items and Starred with unread counts, your collections
   (🔒 private, 🌐 public), a "New collection" field, and followed collections.
 - **Timeline and reader**: sorted as in §4, each date labelled ("seen",
@@ -358,8 +311,8 @@ Routes live in the URL's `#…`: `all`, `starred`, `s=<source uri>`,
   clearnet URLs, offers to drop follows of private collections), Delete, copy
   share link, Follow / Unfollow.
 - **Persona page**: the persona's index, with Follow buttons.
-- **Devices page**: this persona's devices, vault key status, Revoke, backup
-  export / import, sign out.
+- **Account page**: the persona, what the encryption key is, marks export /
+  import, sign out.
 
 ## 9. Build, test, deploy
 
@@ -368,16 +321,17 @@ helper (§7) comes later, on request.
 
 - Dev shell: clover-search's (`nix develop ~/clover-search`), which pins dx
   0.7.10 and wasm-bindgen-cli 0.2.118.
-- `cargo test`: clover-reader-core (collections, devices, sealing, sources), both
-  contracts through their interface, the delegate. Feed extraction is tested in
+- `cargo test`: clover-reader-core (collections, sealing, Viso's app secret against
+  Viso's test vector, sources), the contract through its interface, the delegate. Feed extraction is tested in
   clover-extract.
 - `scripts/build-wasm.sh`: rebuilds the contract and delegate wasm in
   `ui/contracts/`. Their hashes are contract and delegate keys: rebuild only on
   purpose.
 - `scripts/e2e.sh`: a Playwright test (`ui/tests/e2e`) against a throwaway
-  `freenet local` node: sign-in (the test plays Viso), vault key and home,
+  `freenet local` node: sign-in (the test plays Viso, app secret included), home,
   a website source with autodiscovery and both kinds of dates, read and star,
-  a collection made public, the persona page, and everything after a reload.
+  a collection made public, the persona page, everything after a reload, and a
+  second sign-in with a new app key opening the private collections.
 - `scripts/e2e-network.sh [app id]`: a read-only Playwright test against your own
   node and the deployed app: it opens the Freenet blog's real feed
   (`freenet:CaK7kGohya2cLhoXQTLgBsrjDVLZKszD6ktexjRSaXCf/index.xml`) without
@@ -387,10 +341,8 @@ helper (§7) comes later, on request.
 
 ## 10. Open questions
 
-- A vault key derived from a deterministic persona signature, so a new device
-  wouldn't need another device to be online. This needs Viso to support an
-  app-scoped signing request, which its connect flow doesn't offer today
-  (unverified against Viso's source).
+- Viso's `key=v2` (post-quantum seal of the app secret in the callback).
+- Syncing read marks across nodes, e.g. as a private collection of marks.
 
 ## 11. Decisions log
 
@@ -407,3 +359,7 @@ helper (§7) comes later, on request.
   certificate than the revoked one.
 - 2026-12-08: items that leave a feed are kept only when starred.
 - 2026-12-08: the end-to-end test is a Playwright test.
+- 2026-12-08: the project is named Clover Reader (free-network/clover-reader).
+- 2026-12-08: supersedes the devices contract: the vault key comes from Viso's
+  per-app secret (`key=v1`), the same on every node of the persona; it can't be
+  rotated, which was accepted.

@@ -4,12 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dioxus::prelude::*;
+// app-level work (writes, lookups, saves) must outlive the view that started it
+use dioxus::core::spawn_forever;
 use futures::lock::Mutex;
 use clover_reader_core::collection::{self, Collection, SourceEntry, PRIVATE, PUBLIC};
 use clover_reader_core::{seal, Params, HOME, INDEX};
 
 use crate::identity::{self, Identity};
-use crate::{local, node, problem, util, vault};
+use crate::{local, node, problem, util};
 
 pub static COLLECTION_WASM: &[u8] = include_bytes!("../contracts/clover_reader_collection_contract.wasm");
 /// How deep followed collections' own follows are resolved (DESIGN.md §5).
@@ -128,7 +130,7 @@ pub fn watch(id: &str, raw: Option<Vec<u8>>) {
         Coll { params, raw: raw.clone().unwrap_or_default(), state: None, content: Content::Loading },
     );
     let id = id.to_owned();
-    spawn(async move {
+    spawn_forever(async move {
         let instance = match node::instance_id(&id) {
             Ok(i) => i,
             Err(e) => return set_content(&id, Content::Bad(e)),
@@ -190,11 +192,10 @@ fn open(raw: &[u8], params: Option<&Params>, state: &collection::State) -> Conte
         state.payload.clone()
     } else {
         let Some(p) = params else { return Content::Sealed };
-        let mine = identity::me().is_some_and(|me| me.persona == p.persona);
-        if !mine {
+        let Some(me) = identity::me().filter(|me| me.persona == p.persona) else {
             return Content::Sealed;
-        }
-        match seal::open(raw, &p.cid, state.version, &vault::KEYRING.peek(), &state.payload) {
+        };
+        match seal::open(raw, &p.cid, state.version, &me.vault_key(), &state.payload) {
             Ok(b) => b,
             Err(_) => return Content::Sealed,
         }
@@ -205,7 +206,7 @@ fn open(raw: &[u8], params: Option<&Params>, state: &collection::State) -> Conte
     }
 }
 
-/// Opens private collections again (the keyring changed).
+/// Opens or closes private collections again (the sign-in changed).
 pub fn reopen() {
     let colls: Vec<(String, Coll)> = COLLS.peek().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     for (id, c) in colls {
@@ -218,34 +219,15 @@ pub fn reopen() {
     }
 }
 
-/// Moves the user's private collections sealed under an older vault key to
-/// the current one (after a rotation).
-pub async fn reseal() {
-    let Some(current) = vault::current() else { return };
-    let current_id = seal::vault_id(&current);
-    let mine: Vec<(Vec<u8>, Coll)> = COLLS
-        .peek()
-        .values()
-        .filter(|c| c.is_mine() && c.state.as_ref().is_some_and(|s| !s.is_public()))
-        .filter_map(|c| Some((c.params.as_ref()?.cid.clone(), c.clone())))
-        .collect();
-    for (cid, c) in mine {
-        let sealed_under = c.state.as_ref().and_then(|s| s.payload.get(..8).map(|b| b.to_vec()));
-        if sealed_under.as_deref() != Some(current_id.as_slice()) {
-            if let Some(content) = c.open().cloned() {
-                if let Err(e) = write(&cid, PRIVATE, content).await {
-                    problem(format!("could not move \"{}\" to the new vault key: {e}", c.title()));
-                }
-            }
-        }
-    }
-}
-
 /// Signs (and seals, if private) `content` as the next version of the
 /// user's collection `cid`, and sends it.
 pub async fn write(cid: &[u8], visibility: u8, content: Collection) -> Result<(), String> {
     let lock = WRITING.with(|w| w.clone());
     let _guard = lock.lock().await;
+    write_locked(cid, visibility, content).await
+}
+
+async fn write_locked(cid: &[u8], visibility: u8, content: Collection) -> Result<(), String> {
     let me: Identity = identity::me().ok_or("sign in first")?;
     let raw = params_for(&me.persona, cid);
     let id = id_of(&raw);
@@ -262,8 +244,7 @@ pub async fn write(cid: &[u8], visibility: u8, content: Collection) -> Result<()
     let payload = if visibility == PUBLIC {
         plain
     } else {
-        let v = vault::current().ok_or("this device doesn't hold your vault key yet")?;
-        seal::seal(&raw, cid, version, &v, util::random(), &plain)
+        seal::seal(&raw, cid, version, &me.vault_key(), util::random(), &plain)
     };
     let badge = if visibility == PUBLIC { me.badge.clone() } else { None };
     let state = collection::State::sign(&raw, version, me.cert.clone(), visibility, payload, badge, &me.app_key());
@@ -279,22 +260,39 @@ pub async fn write(cid: &[u8], visibility: u8, content: Collection) -> Result<()
     r.map_err(|e| format!("could not save \"{}\": {e}", content.title))
 }
 
-/// Edits the user's collection `cid`, keeping its visibility.
+/// Edits the user's collection `cid`, keeping its visibility. Holds the write
+/// lock from reading to writing, so concurrent edits don't drop each other's
+/// changes; an edit that changes nothing writes nothing.
 pub async fn edit(cid: &[u8], f: impl FnOnce(&mut Collection)) -> Result<(), String> {
+    let lock = WRITING.with(|w| w.clone());
+    let _guard = lock.lock().await;
     let raw = my_params(cid).ok_or("sign in first")?;
-    let c = get(&id_of(&raw));
+    let id = id_of(&raw);
+    watch(&id, Some(raw));
+    // a collection still being looked up: wait for it (a missing one takes a few retries)
+    for _ in 0..300 {
+        if !matches!(get(&id).map(|c| c.content), Some(Content::Loading)) {
+            break;
+        }
+        util::sleep(100).await;
+    }
+    let c = get(&id);
     let (mut content, visibility) = match &c {
         Some(c) => match &c.content {
             Content::Open(content) => (content.clone(), if c.is_public() { PUBLIC } else { PRIVATE }),
             Content::Missing => (Collection { v: 1, ..Default::default() }, if cid == INDEX { PUBLIC } else { PRIVATE }),
-            Content::Loading => return Err("still loading; try again in a moment".into()),
-            Content::Sealed => return Err("this device can't open it yet (waiting for your vault key)".into()),
+            Content::Loading => return Err("the network did not answer in 30 s; try again".into()),
+            Content::Sealed => return Err("it is sealed under another key: sign in with the persona that owns it".into()),
             Content::Bad(e) => return Err(e.clone()),
         },
         None => (Collection { v: 1, ..Default::default() }, if cid == INDEX { PUBLIC } else { PRIVATE }),
     };
+    let before = content.clone();
     f(&mut content);
-    write(cid, visibility, content).await
+    if content == before && c.as_ref().is_some_and(|c| c.state.is_some()) {
+        return Ok(());
+    }
+    write_locked(cid, visibility, content).await
 }
 
 /// Creates the home collection if the network has none (first sign-in).
@@ -303,7 +301,7 @@ pub async fn ensure_home() {
     let id = id_of(&raw);
     watch(&id, Some(raw));
     let missing = matches!(get(&id).map(|c| c.content), Some(Content::Missing));
-    if missing && vault::current().is_some() {
+    if missing {
         if let Err(e) = edit(HOME, |c| c.title = "Home".into()).await {
             problem(format!("could not create your home collection: {e}"));
         }

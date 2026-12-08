@@ -8,6 +8,8 @@ use clover_extract::classify::{self, Kind, Resolved};
 use clover_extract::feed::{self, TsSource};
 use clover_extract::{freenames, read, website, Doc};
 use dioxus::prelude::*;
+// app-level work (writes, lookups, saves) must outlive the view that started it
+use dioxus::core::spawn_forever;
 use clover_reader_core::source::Source;
 
 use crate::marks::{self, Kept};
@@ -128,7 +130,7 @@ pub fn reload(uri: &str) {
         }
     }
     let uri = uri.to_owned();
-    spawn(async move {
+    spawn_forever(async move {
         let marks = marks::load(&uri).await;
         let result = match Source::parse(&uri) {
             Ok(Source::Clearnet { .. }) => {

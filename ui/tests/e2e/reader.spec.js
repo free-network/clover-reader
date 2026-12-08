@@ -6,8 +6,28 @@ import { test, expect } from '@playwright/test';
 const APP_URL = process.env.APP_URL;
 const SITE = process.env.SITE;
 
+/** Viso's per-app secret for the test persona (Viso derives it from the persona key). */
+const APP_SECRET = Buffer.alloc(32, 11);
+
+/** Seals `secret` to the app's one-time X25519 key (the challenge's nonce), as
+ * Viso does for `key=v1`: `#esk=<viso epk>.<AES-256-GCM ciphertext ‖ tag>`. */
+function sealAppSecret(challenge, secret) {
+  const appEpk = Buffer.from(challenge.split('.').pop(), 'hex');
+  const appPub = crypto.createPublicKey({
+    key: Buffer.concat([Buffer.from('302a300506032b656e032100', 'hex'), appEpk]), format: 'der', type: 'spki',
+  });
+  const viso = crypto.generateKeyPairSync('x25519');
+  const visoEpk = viso.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  const shared = crypto.diffieHellman({ privateKey: viso.privateKey, publicKey: appPub });
+  const key = Buffer.from(crypto.hkdfSync('sha256', shared, Buffer.concat([visoEpk, appEpk]), 'viso connect v1 app secret', 32));
+  const c = crypto.createCipheriv('aes-256-gcm', key, Buffer.alloc(12));
+  c.setAAD(Buffer.from(challenge));
+  const ct = Buffer.concat([c.update(secret), c.final(), c.getAuthTag()]);
+  return `${visoEpk.toString('hex')}.${ct.toString('hex')}`;
+}
+
 /** Viso's answer for `challenge`: the persona's signature over
- * "whoiam-connect-v1" ‖ pk ‖ len ‖ base ‖ len ‖ challenge ‖ ts. */
+ * "whoiam-connect-v1" ‖ pk ‖ len ‖ base ‖ len ‖ challenge ‖ ts, and the app secret. */
 function visoCallback(base, challenge) {
   const seed = Buffer.alloc(32, 9);
   const sk = crypto.createPrivateKey({
@@ -26,7 +46,7 @@ function visoCallback(base, challenge) {
     u64(ts),
   ]);
   const sig = crypto.sign(null, msg, sk);
-  const url = `${base}?viso=ok&pk=${pk.toString('hex')}&sig=${sig.toString('hex')}&challenge=${encodeURIComponent(challenge)}&ts=${ts}`;
+  const url = `${base}?viso=ok&pk=${pk.toString('hex')}&sig=${sig.toString('hex')}&challenge=${encodeURIComponent(challenge)}&ts=${ts}#esk=${sealAppSecret(challenge, APP_SECRET)}`;
   return { url, persona: pk.toString('hex') };
 }
 
@@ -45,24 +65,31 @@ test.describe.serial('clover-reader on a local node', () => {
     expect(APP_URL, 'run through scripts/e2e.sh').toBeTruthy();
     page = await browser.newPage();
     page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) problems.push(m.text()); });
+    page.on('pageerror', (e) => problems.push(`page error: ${e.message}\n${e.stack ?? ''}`.slice(0, 1500)));
   });
 
-  test('signs in through Viso', async () => {
-    await page.goto(APP_URL);
+  /** Sign in with Viso: the app keeps its challenge in the delegate, has the
+   * shell open Viso (asking for the app secret), and we answer as Viso. */
+  async function signIn() {
     await app().getByRole('button', { name: 'Sign in with Viso' }).click();
-    // the app keeps its challenge in the delegate, then has the shell open Viso
     await page.waitForURL(/connect=v1/);
     const viso = new URL(page.url());
+    expect(viso.searchParams.get('key')).toBe('v1');
+    expect(viso.searchParams.get('challenge').endsWith(`.${viso.searchParams.get('epk')}`)).toBe(true);
     const back = visoCallback(viso.searchParams.get('return'), viso.searchParams.get('challenge'));
     persona = back.persona;
     await page.goto(back.url);
     await expect(app().locator('.me')).toBeVisible();
+  }
+
+  test('signs in through Viso', async () => {
+    await page.goto(APP_URL);
+    await signIn();
   });
 
-  test('first device makes the vault key and the home collection', async () => {
-    await go('devices');
-    await expect(app().getByText('This device holds your vault key.')).toBeVisible();
-    await expect(app().getByText('(this device)')).toBeVisible();
+  test('first sign-in creates the private home collection', async () => {
+    await go('account');
+    await expect(app().getByText('Any node you sign in on with this persona can read them')).toBeVisible();
     await expect(nav('Home')).toBeVisible();
   });
 
@@ -110,21 +137,30 @@ test.describe.serial('clover-reader on a local node', () => {
     await expect(app().locator('.follow-list')).toContainText('Tech news');
   });
 
-  test('after a reload: sign-in, vault key, collections and stars persist', async () => {
+  test('after a reload: sign-in, collections and stars persist', async () => {
     await page.waitForTimeout(4000); // let the node take the last writes
     await page.goto(APP_URL);
     await expect(app().locator('.me')).toBeVisible();
     await expect(nav('🌐 Tech news')).toBeVisible();
     await go('starred');
     await expect(app().locator('.item-row', { hasText: 'First post' })).toBeVisible();
-    await go('devices');
-    await expect(app().getByText('This device holds your vault key.')).toBeVisible();
+  });
+
+  test('a new sign-in (another app key) opens the private collections with Viso\'s secret', async () => {
+    await go('account');
+    await app().getByRole('button', { name: 'Sign out' }).click();
+    await expect(app().getByRole('button', { name: 'Sign in with Viso' })).toBeVisible();
+    await signIn();
+    // home is private: its sources' items show only if it opened
+    await go('all');
+    await expect(app().locator('.item-row', { hasText: 'First post' })).toBeVisible();
+    await expect(nav('🌐 Tech news')).toBeVisible();
   });
 
   test.afterEach(async ({}, info) => {
     if (info.status !== info.expectedStatus) {
       const shown = await app().locator('body').innerText().catch(() => '(unreadable)');
-      console.log(`--- the app showed:\n${shown.slice(0, 3000)}\n--- console:\n${problems.slice(-20).join('\n')}`);
+      console.log(`--- the app showed:\n${shown.slice(0, 3000)}\n--- console:\n${problems.slice(-60).join('\n')}`);
     }
   });
 

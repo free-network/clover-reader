@@ -1,13 +1,14 @@
-//! clover-reader's shared model (DESIGN.md §3, §5): collections, a persona's
-//! devices and vault keys, and the rules both contracts enforce. Feature
-//! `client` adds sealing and key wrapping, which only clients need.
+//! clover-reader's shared model (DESIGN.md §3, §5): collections and the rules
+//! the collection contract enforces, and source URIs. Feature `client` adds
+//! sealing and opening Viso's app secret, which only clients need.
 
 pub mod collection;
-pub mod devices;
 pub mod source;
 
 #[cfg(feature = "client")]
 pub mod seal;
+#[cfg(feature = "client")]
+pub mod viso;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -17,16 +18,15 @@ pub use viso_auth::{Badge, Cert, Credential};
 /// An Ed25519 public key (a persona or an app key).
 pub type Key = [u8; 32];
 
-/// Contract parameters shared by collection and devices contracts: the
-/// owner persona, the app its Viso delegations are bound to, and which of
-/// its contracts this is.
+/// A collection contract's parameters: the owner persona, the app its Viso
+/// delegations are bound to, and which of its collections this is.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Params {
     #[serde(with = "serde_bytes")]
     pub persona: Key,
     /// `/v1/contract/web/<web container id>/`.
     pub app_path: String,
-    /// A collection id: 16 random bytes, or one of [`HOME`], [`INDEX`], [`DEVICES`].
+    /// A collection id: 16 random bytes, or [`HOME`] or [`INDEX`].
     #[serde(with = "serde_bytes")]
     pub cid: Vec<u8>,
 }
@@ -35,8 +35,6 @@ pub struct Params {
 pub const HOME: &[u8] = b"home";
 /// The always-public collection listing a persona's public collections.
 pub const INDEX: &[u8] = b"index";
-/// The devices contract's `cid`.
-pub const DEVICES: &[u8] = b"devices";
 pub const MAX_CID: usize = 32;
 pub const MAX_APP_PATH: usize = 256;
 

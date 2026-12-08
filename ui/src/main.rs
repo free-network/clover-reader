@@ -19,8 +19,6 @@ mod store;
 #[cfg(target_arch = "wasm32")]
 mod util;
 #[cfg(target_arch = "wasm32")]
-mod vault;
-#[cfg(target_arch = "wasm32")]
 mod views;
 
 #[cfg(target_arch = "wasm32")]
@@ -28,6 +26,7 @@ pub use app::*;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
+    console_error_panic_hook::set_once();
     dioxus::launch(app::App);
 }
 
@@ -47,7 +46,7 @@ mod app {
 
     use crate::identity::IDENTITY;
     use crate::node::Event;
-    use crate::{feeds, identity, local, store, util, vault, views};
+    use crate::{feeds, identity, local, store, util, views};
 
     pub static CONNECTED: GlobalSignal<bool> = Global::new(|| false);
     /// What went wrong, newest last (shown until dismissed).
@@ -89,19 +88,9 @@ mod app {
             spawn(identity::start());
         });
 
-        // a signed-in persona: its devices and vault keys, then its home
-        let persona = use_memo(|| IDENTITY.read().as_ref().map(|i| (i.persona, i.app_secret)));
+        // watch what the user's collections reach (home first), and load their sources
+        let persona = use_memo(|| IDENTITY.read().as_ref().map(|i| i.persona));
         use_effect(move || {
-            if persona().is_some() {
-                if let Some(me) = identity::me() {
-                    spawn(vault::start(me));
-                }
-            }
-        });
-        // watch what the user's collections reach, and load their sources
-        use_effect(move || {
-            let _ = vault::KEYRING.read();
-            let _ = vault::DEVICES_STATE.read();
             let mut roots = store::my_roots();
             if let Some(id) = views::route_collection(&HASH.read()) {
                 roots.push(id);
@@ -125,9 +114,7 @@ mod app {
         match e {
             Event::Status(up) => *CONNECTED.write() = up,
             Event::State { id, state } => {
-                if identity::me().is_some_and(|me| vault::id(&me) == id) {
-                    vault::received(state, true).await;
-                } else if !store::received(&id, &state) {
+                if !store::received(&id, &state) {
                     feeds::changed(&id);
                 }
             }

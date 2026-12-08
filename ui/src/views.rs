@@ -1,11 +1,13 @@
 //! The page (DESIGN.md §8): header, sidebar, timeline and reader,
-//! collection and persona pages, adding sources, devices and backups.
+//! collection and persona pages, adding sources, the account and backups.
 //! Routes live in the URL's `#…`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use clover_extract::feed::TsSource;
 use dioxus::prelude::*;
+// app-level work (writes, lookups, saves) must outlive the view that started it
+use dioxus::core::spawn_forever;
 use clover_reader_core::collection::Collection;
 use clover_reader_core::source::Source;
 use clover_reader_core::{Key, HOME, INDEX};
@@ -15,7 +17,7 @@ use crate::feeds::{self, Item, Status, FEEDS};
 use crate::identity::{self, IDENTITY};
 use crate::marks::{self, MARKS};
 use crate::store::{self, Content, COLLS};
-use crate::{problem, rich, util, vault, CONNECTED, HASH, PROBLEMS};
+use crate::{problem, rich, util, CONNECTED, HASH, PROBLEMS};
 
 // ---- routes ----
 
@@ -26,7 +28,7 @@ pub enum Route {
     Source(String),
     Collection(String),
     Persona(Key),
-    Devices,
+    Account,
     Add,
 }
 
@@ -44,7 +46,7 @@ pub fn parse(hash: &str) -> (Route, Option<String>) {
     } else {
         match head {
             "starred" => Route::Starred,
-            "devices" => Route::Devices,
+            "account" => Route::Account,
             "add" => Route::Add,
             _ => Route::All,
         }
@@ -68,7 +70,7 @@ fn route_hash(r: &Route) -> String {
         Route::Source(u) => format!("s={}", util::encode_uri(u)),
         Route::Collection(c) => format!("c={c}"),
         Route::Persona(p) => format!("p={}", util::hex(p)),
-        Route::Devices => "devices".into(),
+        Route::Account => "account".into(),
         Route::Add => "add".into(),
     }
 }
@@ -116,7 +118,7 @@ fn my_collections() -> Vec<(Vec<u8>, String)> {
 }
 
 fn run(fut: impl std::future::Future<Output = Result<(), String>> + 'static) {
-    spawn(async move {
+    spawn_forever(async move {
         if let Err(e) = fut.await {
             problem(e);
         }
@@ -149,7 +151,7 @@ pub fn Layout() -> Element {
                             CollectionPage { id: id.clone(), route: route.clone(), item: item.clone() }
                         },
                         Route::Persona(p) => rsx! { PersonaPage { persona: p } },
-                        Route::Devices => rsx! { DevicesPage {} },
+                        Route::Account => rsx! { AccountPage {} },
                         Route::Add => rsx! { AddPage {} },
                     }
                 }
@@ -174,7 +176,7 @@ fn Header() -> Element {
                         Avatar { persona: me.persona }
                         span { "{identity::name(&me.persona)}" }
                     }
-                    a { class: "link-button", href: "#devices", "data-freenet-no-intercept": "true", "Devices" }
+                    a { class: "link-button", href: "#account", "data-freenet-no-intercept": "true", "Account" }
                 },
                 None => rsx! {
                     button { class: "primary", r#type: "button", onclick: move |_| identity::sign_in(), "Sign in with Viso" }
@@ -254,7 +256,7 @@ fn Sidebar(route: Route) -> Element {
                             return;
                         }
                         new_title.set(String::new());
-                        spawn(async move {
+                        spawn_forever(async move {
                             match store::create(&t).await {
                                 Ok(id) => go(&Route::Collection(id)),
                                 Err(e) => problem(e),
@@ -516,7 +518,7 @@ fn CollectionPage(id: String, route: Route, item: Option<String>) -> Element {
             match &coll.content {
                 Content::Loading => rsx! { p { class: "hint", "Loading…" } },
                 Content::Missing => rsx! { p { class: "hint", "The network doesn't hold this collection (yet)." } },
-                Content::Sealed => rsx! { p { class: "hint", if mine { "Private: waiting for your vault key from another of your devices (see Devices)." } else { "A private collection: only its owner can read it." } } },
+                Content::Sealed => rsx! { p { class: "hint", if mine { "Private, but sealed under another key: this should not happen; please report it." } else { "A private collection: only its owner can read it." } } },
                 Content::Bad(e) => rsx! { p { class: "badge error", "{e}" } },
                 Content::Open(_) => rsx! {},
             }
@@ -546,7 +548,7 @@ fn CollectionPage(id: String, route: Route, item: Option<String>) -> Element {
                                 move |_| {
                                     if confirm("Delete this collection? A public one stays public, emptied.") {
                                         let cid = cid.clone();
-                                        spawn(async move {
+                                        spawn_forever(async move {
                                             match store::delete(&cid).await {
                                                 Ok(()) => go(&Route::All),
                                                 Err(e) => problem(e),
@@ -616,11 +618,10 @@ fn EditCollection(cid: Vec<u8>, title: String, description: String, done: EventH
             onsubmit: move |e: FormEvent| {
                 e.prevent_default();
                 let (cid, t, d) = (cid.clone(), t(), d());
-                spawn(async move {
-                    match store::edit(&cid, |c| { c.title = t.trim().to_owned(); c.description = d.trim().to_owned(); }).await {
-                        Ok(()) => done.call(()),
-                        Err(e) => problem(e),
-                    }
+                // close now: the write may outlive this form
+                done.call(());
+                run(async move {
+                    store::edit(&cid, |c| { c.title = t.trim().to_owned(); c.description = d.trim().to_owned(); }).await
                 });
             },
             label { "Title" input { r#type: "text", value: "{t}", oninput: move |e| t.set(e.value()) } }
@@ -670,12 +671,9 @@ fn MakePublic(cid: Vec<u8>, content: Collection, done: EventHandler<()>) -> Elem
                 onclick: move |_| {
                     let cid = cid.clone();
                     let dropped = if drop() { private_own.clone() } else { vec![] };
-                    spawn(async move {
-                        match store::make_public(&cid, &dropped).await {
-                            Ok(()) => done.call(()),
-                            Err(e) => problem(e),
-                        }
-                    });
+                    // close now: the write may outlive this dialog
+                    done.call(());
+                    run(async move { store::make_public(&cid, &dropped).await });
                 },
                 "Make public for good"
             }
@@ -698,15 +696,10 @@ fn AddSourceForm(into: Option<Vec<u8>>) -> Element {
                 e.prevent_default();
                 let (cid, u, t) = (target(), uri(), title());
                 let t = Some(t.trim().to_owned()).filter(|t| !t.is_empty());
-                spawn(async move {
-                    match store::add_source(&cid, &u, t).await {
-                        Ok(()) => {
-                            uri.set(String::new());
-                            title.set(String::new());
-                        }
-                        Err(e) => problem(e),
-                    }
-                });
+                // the form's own state changes now: the write may outlive the form
+                uri.set(String::new());
+                title.set(String::new());
+                run(async move { store::add_source(&cid, &u, t).await });
             },
             input { r#type: "text", placeholder: "freenet:<contract>/feed.xml, freenet:<name>/…, or https://…", value: "{uri}", oninput: move |e| uri.set(e.value()) }
             input { r#type: "text", placeholder: "Title (optional)", value: "{title}", oninput: move |e| title.set(e.value()) }
@@ -741,12 +734,8 @@ fn FollowForm(into: Vec<u8>) -> Element {
                 // a share link (…#c=<id>) or a bare id
                 let id = l.rsplit("c=").next().unwrap_or(&l).trim().to_owned();
                 let into = into.clone();
-                spawn(async move {
-                    match store::follow(&into, &id).await {
-                        Ok(()) => link.set(String::new()),
-                        Err(e) => problem(e),
-                    }
-                });
+                link.set(String::new());
+                run(async move { store::follow(&into, &id).await });
             },
             input { r#type: "text", placeholder: "Follow a collection: its share link or id", value: "{link}", oninput: move |e| link.set(e.value()) }
             button { r#type: "submit", "Follow" }
@@ -843,82 +832,54 @@ fn PersonaPage(persona: Key) -> Element {
     }
 }
 
-// ---- devices and backups ----
+// ---- account and backups ----
 
+/// Read and starred marks: the only state that lives on this node alone.
 #[derive(Serialize, Deserialize)]
 struct Backup {
     clover_reader_backup: u32,
-    identity: identity::Identity,
-    vault: Vec<(String, String)>,
     marks: BTreeMap<String, marks::Marks>,
 }
 
 #[component]
-fn DevicesPage() -> Element {
+fn AccountPage() -> Element {
     let Some(me) = IDENTITY.read().clone() else {
-        return rsx! { p { class: "hint", "Sign in to see your devices." } };
+        return rsx! { p { class: "hint", "Sign in with Viso to see your account." } };
     };
-    let state = vault::DEVICES_STATE.read().clone();
-    let my_key = me.app_key().verifying_key().to_bytes();
-    let holds = vault::current().is_some();
     rsx! {
         section { class: "panel",
-            h2 { "Devices" }
-            p { "Each node you sign in on is a device. Your private collections are encrypted with a vault key that your devices pass to each other: a new device can read them once another of your devices has been online." }
-            match (&state, holds) {
-                (None, _) => rsx! { p { class: "hint", "Loading…" } },
-                (Some(_), true) => rsx! { p { class: "badge ok", "This device holds your vault key." } },
-                (Some(_), false) => rsx! { p { class: "badge warn", "Waiting for another of your devices to share the vault key. Or import a backup." } },
+            h2 { "Account" }
+            div { class: "collection-head",
+                Avatar { persona: me.persona }
+                strong { "{identity::name(&me.persona)}" }
+                code { class: "hint", "{util::short(&util::hex(&me.persona))}" }
             }
-            if let Some(s) = state {
-                {
-                    let revoked = s.revoked();
-                    let my_ts = s.devices().get(&my_key).copied().unwrap_or(0);
-                    rsx! {
-                        ul { class: "devices",
-                            for (k, ts) in s.devices() {
-                                li { key: "{util::hex(&k)}",
-                                    code { "{util::short(&util::hex(&k))}" }
-                                    " signed in {util::date(ts)}"
-                                    if k == my_key { strong { " (this device)" } }
-                                    if revoked.contains(&k) { span { class: "badge error", " revoked" } }
-                                    else if k != my_key && ts < my_ts {
-                                        button {
-                                            class: "danger",
-                                            r#type: "button",
-                                            onclick: move |_| {
-                                                if confirm("Revoke this device? It keeps what it could already read, but nothing newer.") {
-                                                    spawn(vault::revoke(k));
-                                                }
-                                            },
-                                            "Revoke"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        p { class: "hint", "Only a device that signed in later can revoke one: a lost or stolen device can't remove the ones that replaced it." }
-                    }
-                }
-            }
-            h3 { "Backup" }
-            p { "If every device is lost, a backup is the only way back to your private collections. It holds your keys: keep it safe." }
+            p { "Your private collections are encrypted with a key Viso derives for Clover Reader from your persona. Any node you sign in on with this persona can read them, and nobody else can." }
+            p { class: "hint", "This node signs your writes with its own app key, which Viso authorized for this app ({util::date(me.cert.ts)})." }
+            h3 { "Read and starred marks" }
+            p { "Marks stay on this node. Export them to move them to another node." }
             button {
                 r#type: "button",
                 onclick: move |_| {
-                    let me = me.clone();
-                    spawn(async move {
-                        let marks = marks::export().await.unwrap_or_else(|e| { problem(e); BTreeMap::new() });
-                        let b = Backup { clover_reader_backup: 1, identity: me, vault: vault::export(), marks };
+                    spawn_forever(async move {
+                        let marks = match marks::export().await {
+                            Ok(m) => m,
+                            Err(e) => return problem(e),
+                        };
+                        let b = Backup { clover_reader_backup: 1, marks };
                         match serde_json::to_string_pretty(&b) {
-                            Ok(text) => { if let Err(e) = util::download("clover-reader-backup.json", &text) { problem(e); } }
+                            Ok(text) => {
+                                if let Err(e) = util::download("clover-reader-marks.json", &text) {
+                                    problem(e);
+                                }
+                            }
                             Err(e) => problem(e.to_string()),
                         }
                     });
                 },
-                "Export backup"
+                "Export marks"
             }
-            label { class: "link-button", r#for: "backup-import", " Import backup" }
+            label { class: "link-button", r#for: "backup-import", " Import marks" }
             input {
                 id: "backup-import",
                 class: "visually-hidden",
@@ -936,7 +897,7 @@ fn DevicesPage() -> Element {
                 },
             }
             h3 { "Sign out" }
-            p { class: "hint", "Forgets the sign-in on this node. Your collections stay on the network; the vault keys stay here." }
+            p { class: "hint", "Forgets the sign-in on this node. Your collections stay on the network; signing in again opens them." }
             button { r#type: "button", onclick: move |_| { identity::sign_out(); go(&Route::All); }, "Sign out" }
         }
     }
@@ -945,16 +906,9 @@ fn DevicesPage() -> Element {
 async fn import(text: &str) -> Result<(), String> {
     let b: Backup = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if b.clover_reader_backup != 1 {
-        return Err("not an clover-reader backup".into());
+        return Err("not a Clover Reader marks file".into());
     }
-    viso_auth::owner_app_key(&b.identity.persona, &util::app_path(), &b.identity.cert)
-        .map_err(|e| format!("the backup's sign-in is for another app: {e}"))?;
-    crate::local::put(identity::STORE_KEY, &b.identity).await?;
-    vault::import(b.vault).await?;
-    marks::import(b.marks).await?;
-    // start over with the imported device
-    let _ = util::window().location().reload();
-    Ok(())
+    marks::import(b.marks).await
 }
 
 fn confirm(msg: &str) -> bool {

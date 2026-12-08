@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use clover_extract::feed::TsSource;
 use clover_extract::Doc;
 use dioxus::prelude::*;
+// app-level work (writes, lookups, saves) must outlive the view that started it
+use dioxus::core::spawn_forever;
 use serde::{Deserialize, Serialize};
 
 use crate::{local, problem, util};
@@ -67,7 +69,7 @@ pub fn update(uri: &str, f: impl FnOnce(&mut Marks)) {
         m.clone()
     };
     let uri = uri.to_owned();
-    spawn(async move {
+    spawn_forever(async move {
         if let Err(e) = local::put(&key(&uri), &m).await {
             problem(format!("could not save the marks of {uri}: {e}"));
         }

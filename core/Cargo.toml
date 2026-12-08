@@ -1,6 +1,6 @@
 [package]
 name = "clover-reader-core"
-description = "clover-reader's collections, devices and sealing (DESIGN.md §5), shared by the contracts and the UI"
+description = "clover-reader's collections, sealing and Viso app secret (DESIGN.md §5), shared by the contract and the UI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,12 +13,15 @@ blake3.workspace = true
 ed25519-dalek.workspace = true
 viso-auth.workspace = true
 bs58 = "0.5"
-# feature `client`: sealing and key wrapping (DESIGN.md §5)
+# feature `client`: sealing collections, opening Viso's app secret (DESIGN.md §5)
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"], optional = true }
 curve25519-dalek = { version = "4", optional = true }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"], optional = true }
+hkdf = { version = "0.12", optional = true }
+sha2 = { version = "0.10", default-features = false, optional = true }
 
 [features]
-client = ["dep:chacha20poly1305", "dep:curve25519-dalek"]
+client = ["dep:chacha20poly1305", "dep:curve25519-dalek", "dep:aes-gcm", "dep:hkdf", "dep:sha2"]
 
 [dev-dependencies]
 clover-reader-core = { path = ".", features = ["client"] }

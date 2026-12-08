@@ -1,7 +1,7 @@
 [workspace]
-members = ["core", "collection-contract", "devices-contract", "delegate", "ui"]
+members = ["core", "collection-contract", "delegate", "ui"]
 # The UI is wasm-only: build it with `dx`, check it with --target wasm32-unknown-unknown.
-default-members = ["core", "collection-contract", "devices-contract", "delegate", "ui"]
+default-members = ["core", "collection-contract", "delegate", "ui"]
 resolver = "2"
 
 [workspace.package]
@@ -31,8 +31,6 @@ panic = "abort"
 # Contracts and the delegate are stripped: their bytes fix their keys. The UI
 # is not: wasm-bindgen needs its `target_features` section.
 [profile.release.package.clover-reader-collection-contract]
-strip = true
-[profile.release.package.clover-reader-devices-contract]
 strip = true
 [profile.release.package.clover-reader-delegate]
 strip = true
