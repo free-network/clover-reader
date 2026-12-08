@@ -1,0 +1,6 @@
+[project]
+id = "rss-reader-e2e-site"
+
+[app]
+type = "static"
+folder = "."

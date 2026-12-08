@@ -24,17 +24,18 @@ These come from clover-search DESIGN §1 and §6, and they shape the design.
 | Contracts do no I/O, have no clock, and can't read other contracts | Feeds are parsed by the client. The collection contract checks the owner's delegation from the parameters and the state alone (viso-auth works offline) |
 | About 1 MB is the practical state size, and anything nobody reads gets dropped | A collection is one small contract. The owner's node stays subscribed to its own collections |
 | A connection gets 500 subscriptions | The UI subscribes to the feeds it shows and GETs the rest when they're opened |
-| A delegate's key is the hash of its wasm, and a delegate has no RNG | The delegate wasm is committed and old delegates are kept in a legacy list (as in `clover-settings`). The page generates keys and the delegate stores them (as in freewiki) |
+| A delegate's key is the hash of its wasm, and a delegate has no RNG | The delegate wasm is committed (`ui/contracts/`) and rebuilt only on purpose (`scripts/build-wasm.sh`); a rebuild means a new, empty delegate, so the outgoing one must then be kept in a legacy list as in `clover-settings`. The page generates keys and the delegate stores them (as in freewiki) |
 
 ## 2. Components
 
 | Crate / place | Role |
 |---|---|
 | `clover-extract::feed` (upstream, in clover-search) | Turns feed bytes into `Doc`s (§4). Also adds page timestamps to `website.rs` and a `feed` kind, so clover-search indexes feeds |
-| `rss-core` | Collection model (CBOR), source URIs, seal/open, the timestamp chain. Used by the UI (wasm) and later by the helper |
-| `collection-contract` | Signed by the persona's app key, versioned, private→public one way (§5) |
-| `rss-delegate` | Holds the app key, the Viso certificate, read/starred marks and first-seen times (§6) |
-| `rss-ui` | Dioxus 0.7.10 web app (the same pin as clover-ui), deployed with `deploy-tool` |
+| `rss-core` (`core/`) | Contract parameters, the collection and devices rules both contracts enforce, source URIs; feature `client`: sealing and key wrapping. Used by the contracts, the UI (wasm) and later the helper |
+| `rss-collection-contract` (`collection-contract/`) | Signed by the persona's app key, versioned, private→public one way (§5) |
+| `rss-devices-contract` (`devices-contract/`) | A persona's devices and vault key wraps (§5) |
+| `rss-delegate` (`delegate/`) | Per-app key-value store: the app key, the Viso certificate, vault keys and marks (§6) |
+| `rss-ui` (`ui/`) | Dioxus 0.7.10 web app (the same pin as clover-ui), deployed with `deploy-tool`; depends on `clover-extract` by path (`../clover-search`) |
 | `rss-bridge` | Clearnet helper. **Documented only, not built** (§7) |
 
 ## 3. Sources
@@ -72,23 +73,27 @@ Each entry becomes a `Doc`:
   `blake3(link ‖ title)`, from our own `id_generator`. The default generator uses
   uuid, which isn't stable. The key must not change between fetches, because read
   marks and dedup depend on it.
-- **`title`, `text`**: `content` if there is any, otherwise `summary`. It is
-  cleaned with ammonia and rendered with `clover_extract::rich`, so no HTML is
-  injected.
+- **`title`, `text`**: `content` if there is any, otherwise `summary`, turned
+  from HTML into Markdown (`feed::html_to_markdown`: scripts, styles and frames
+  dropped, text escaped). The UI draws it with `clover_extract::rich`'s Markdown
+  tree, so no HTML is ever injected. Entries without a title (Mastodon) show
+  their first words.
 - **`author`**: the entry's author, otherwise the feed's.
 - **`link`**: resolved against `xml:base`, then the feed's link, then the source URI.
 - **`attachments`**: enclosures, `media:content` and thumbnails.
 
-**Timestamps.** The reader keeps `Item { doc, ts_source, updated, first_seen }`.
-`doc.ts` is the first of these that exists:
+**Timestamps.** The UI keeps `Item { doc, ts, ts_source, updated, sort_ts, kept }`
+(`ui/src/feeds.rs`). The date is the first of these that exists:
 
 1. The entry's published date: `pubDate`, `atom:published`, `dc:date` or `date_published`.
 2. The entry's `updated` date. It is also stored separately as `updated`, which
    shows an "edited" marker.
-3. The linked Freenet page's own date: `article:published_time`, JSON-LD
-   `datePublished`, `<time datetime>` inside `<article>`, or `<meta name="date">`.
-   This is added to `website.rs`, which today sets `ts: None` for every page, so
-   clover-search results get dates too.
+3. The linked Freenet page's own date (`website::page_date`):
+   `article:published_time`, `og:published_time`, JSON-LD `datePublished`,
+   `<time datetime>` inside `<article>`, `<meta name="date">`, `DC.date` or
+   `dcterms.created`. Website page docs carry it too, so clover-search results
+   get dates. The UI looks up at most 20 linked pages per load and remembers
+   what it found in the source's marks (§6).
 4. The time this reader first saw the item. It is labelled "seen" and is never
    shown as a publish date.
 
@@ -96,8 +101,9 @@ Dates are parsed by feed-rs's lenient parser, plus a fallback for the cases it
 misses, built from fixtures. Those cases are zone abbreviations beyond RFC 822
 (CEST, …), dates with no time zone (read as UTC and flagged), and localized month
 names. A date more than 24 h in the future is still shown, but the item sorts by
-its first-seen time. Items that drop out of a feed are kept, because a feed only
-shows recent items.
+its first-seen time. A feed only shows recent items: an item that drops out of
+it disappears from the timeline, unless it is starred, in which case its doc is
+kept in the marks (§6) and shown as "no longer in the feed".
 
 **Tests.** Snapshot `(item_key, ts, ts_source)` across a fixture corpus: WordPress,
 Blogger, Hugo, Jekyll, Mastodon, YouTube Atom, Substack, podcasts, plus broken
@@ -128,20 +134,29 @@ This is shown to them but never required.
 ### Contract
 
 ```
-Params: CBOR { persona: [u8; 32], app_path: String, cid: [u8; 16] }
+Params: CBOR { persona: [u8; 32], app_path: String, cid: bytes (1..=32) }
 State:  CBOR { version: u64, cert: Cert, visibility: u8, payload: bytes,
-               badge: Option<Badge>, sig: [u8; 64] }
+               badge: Option<Badge>, sig: bytes }
 ```
 
+`cid` is 16 random bytes, or `"home"`, `"index"` or `"devices"` (the devices
+contract shares the parameters). Parameters must be canonical CBOR.
+
 - **Validate.** `owner_app_key(persona, app_path, cert)` gives the app key. That
-  key must have signed `params ‖ version ‖ visibility ‖ payload` (`verify_strict`).
-  If `badge` is present, it must pass `Credential::check`.
-- **Update.** The new state needs a higher version. **If the current state is
-  public, any private state is rejected.** Every peer enforces this, not only
-  our UI.
-- **Merge.** The highest version wins. On a tie, the lexicographically larger
-  `sig` wins, so all peers converge, as with `signed-shard-contract`.
-- **Size.** The payload is capped at 512 KB. 1000 feeds take about 100 KB.
+  key must have signed `"rss-collection-v1" ‖ params ‖ version ‖ visibility ‖
+  badge ‖ payload` (`verify_strict`; the badge is signed so nobody can strip
+  it). If `badge` is present, it must pass `Credential::check`.
+- **Merge.** States are totally ordered by `(visibility, version, sig)` and a
+  merge keeps the greater. Public sorts above private, so **once any public
+  state exists, every peer ends up with a public one, whatever order states
+  arrive in, and no private state can replace it**. A rule like "reject private
+  if the current state is public" would not converge (a peer that saw a newer
+  private state first would keep it); the order does, and every peer enforces it.
+- **Summary and delta.** The summary is `visibility ‖ version ‖ sig`; the delta
+  is the whole state when it is greater, and is applied like a state.
+- **Versions.** A write uses `max(previous + 1, now in ms)`, so two devices'
+  writes are ordered by time. The last writer wins per collection.
+- **Size.** The payload is capped at 512 KB, about 5000 sources.
 - **Dependencies.** The contract links viso-auth, which pulls in `viso-core` (AGPL)
   and freenet-stdlib 0.8 next to 0.12, the same as freewiki's contracts. rss-reader
   is therefore AGPL-3.0-or-later.
@@ -154,52 +169,76 @@ owner can read a private one. This linking to the persona is deliberate.
 
 ```
 Collection { v: 1, title, description,
-             feeds:   [{ source, title?, added }],
-             follows: [collection contract id] }
+             sources: [{ uri, title?, added }],
+             follows: [collection contract id],
+             own:     [cid hex]            // home only }
 ```
 
-- **Private** (`visibility = 0`): the payload is XChaCha20-Poly1305
-  `nonce ‖ ciphertext` under the key HKDF(V, "rss v1 collection" ‖ cid). V is the
-  persona's vault key, described below. The associated data is
-  `params ‖ version ‖ visibility ‖ V's epoch`.
+- **Private** (`visibility = 0`): the payload is `vault id (8) ‖ nonce (24) ‖
+  ciphertext`, XChaCha20-Poly1305 under
+  `blake3::derive_key("rss v1 collection key", V ‖ cid)`. V is the persona's
+  vault key, described below. The associated data is
+  `params ‖ version ‖ visibility ‖ vault id`.
 - **Public** (`visibility = 1`): the payload is plaintext CBOR.
 
 ### Vault key and devices
 
-Each persona has a random 32-byte **vault key** V, together with an epoch number.
-The first device the persona signs in on generates V in the page. Each device
-keeps V in its own delegate (§6).
+Each persona has random 32-byte **vault keys** V, each named by its id
+`blake3::derive_key("rss v1 vault id", V)[..8]`. The first device the persona
+signs in on generates one in the page. Each device keeps the vault keys it holds
+(its keyring) in its own delegate (§6).
 
-V reaches other devices through a **devices** contract, one per persona:
+Vault keys reach other devices through a **devices** contract, one per persona
+(`rss_core::devices`):
 
 ```
 Params: CBOR { persona: [u8; 32], app_path: String, cid: "devices" }
-State:  set of Device { cert: Cert, wraps: { epoch: sealed V }, sig }
-        set of Revoke { app_key, epoch, sig }
+State:  CBOR [Record { by: app key, body, sig }], ordered by record hash
+body:   Device { cert }                       // an app key joins
+        Vault  { id, seq }                    // a vault key is announced
+        Wrap   { to, vault, epk, nonce, ct }  // a vault key sealed to a device
+        Revoke { app_key }                    // a device is removed
 ```
 
-- **Merge.** The state only grows, and peers merge it as a set union. A record is
-  accepted only if `viso_auth::owner_app_key(persona, app_path, cert)` gives back
-  the app key that signed it. A wrap can be added by any device that is already
-  a member. A Revoke can be signed by any member.
+- **Rules.** Every record is signed by its `by` key over
+  `"rss-devices-v1" ‖ params ‖ by ‖ body`. A `Device` record's key must be the
+  one its certificate names (`owner_app_key`); every other record must be signed
+  by a device. A `Revoke` is only valid from a device whose newest certificate
+  is **newer** than the revoked one's: a stolen device can't remove the devices
+  that replaced it. At most 64 devices and 2048 records.
+- **Merge.** The state only grows, and peers merge it as a set union. Every
+  rule only asks whether some record exists, so adding records never makes a
+  valid state invalid, and all peers converge. The summary is a hash of the
+  record ids; the delta is the whole state when they differ.
+- **Reading.** Readers ignore every record signed by a revoked device. The
+  **current** vault key is the greatest `(seq, id)` announced by a device that
+  isn't revoked. A wrap is accepted only if the key it opens to matches its id.
 - **Sealing.** V is sealed to a device's app key the way freewiki's private sites
   do it: X25519 between the Montgomery form of the Ed25519 app key and a fresh
   ephemeral key, then XChaCha20-Poly1305 under a BLAKE3-derived key.
+- **What each device does** whenever the devices state changes
+  (`ui/src/vault.rs`): add its own `Device` record if missing; open the wraps
+  addressed to it; if there is no current vault key, or a revoked device holds
+  a wrap of it, make a new one (`seq` = highest + 1) and wrap it to itself; then
+  wrap **every** vault key it holds to every active device that lacks it. Two
+  devices that both made a first vault key at once therefore end up holding
+  both, and agree on the current one.
 - **Adding a device.**
-  1. Device B signs in with Viso and adds `Device { cert_B, wraps: {} }`.
-  2. The next time a member device A is online, it seals the current V to B's
-     app key and adds the wrap. A shows a notice: "new device signed in".
-  3. B opens V and can read every private collection.
+  1. Device B signs in with Viso and adds its `Device` record.
+  2. The next time a device A that holds the keys is online, it wraps them to
+     B's app key.
+  3. B opens them and can read every private collection.
 
   No confirmation step is needed. Only Viso, signing with the persona key, can
   issue `cert_B`, and anyone who could forge that controls the persona anyway.
   While B waits, it can write public collections, and the UI says that private
   ones will appear once another device of the user is online.
-- **Removing a device.**
-  1. A member adds `Revoke { app_key, epoch }`.
-  2. It generates a new V for epoch + 1 and wraps it to every device that isn't
-     revoked.
-  3. It re-encrypts every private collection under the new V.
+- **Removing a device** (Devices page, only for devices that signed in earlier).
+  1. A device adds `Revoke { app_key }`.
+  2. The revoked device held the current key, so a device makes a new one and
+     wraps it to every device that isn't revoked.
+  3. Devices re-encrypt every private collection sealed under an older key
+     with the current one.
 
   The removed device keeps what it could already read, but nothing newer.
 - **If every device is lost**, Export / Import of the delegate (§6) is the only
@@ -246,13 +285,16 @@ private versions remain only as ciphertext.
 This follows the `clover-settings` pattern: committed wasm, keys scoped per web app,
 and Export / Import.
 
-- **Stored**: the app key, the certificate, the vault key V with its epoch, read
-  and starred marks, and first-seen times. A first-seen time is pruned 90 days after its item has left the feed.
-- **Not stored**: items. They are extracted again from the subscribed states the
-  node already holds.
-- **Export**: a JSON file with the app key, the certificate, V and the marks. It
-  is a backup for when every device is lost. A second device normally gets V
-  through the devices contract (§5).
+- **Stored**: `identity` (persona, app key, certificate, badge), `vault` (the
+  keyring), and per source `m:<blake3(uri) prefix>`: read marks, starred items
+  (whole, so they outlive the feed's window), first-seen times, and linked
+  pages' dates. A first-seen time is pruned 90 days after its item has left the
+  feed. `marks` lists the sources with marks, for export.
+- **Not stored**: other items. They are extracted again from the contracts.
+- **Export** (Devices page): a JSON file with the identity, the keyring and the
+  marks. It is a backup for when every device is lost. A second device normally
+  gets the vault keys through the devices contract (§5). Import checks the
+  certificate is for this app, stores everything and reloads.
 
 Read marks stay local. Syncing them across nodes would need an encrypted state
 collection, which is not planned yet.
@@ -286,38 +328,54 @@ The planned helper:
 
 ## 8. UI
 
-The UI works like clover-ui:
+The node connection works like clover-ui's (`ui/src/node.rs`): it reconnects in
+the background, retries GETs, registers the delegate and waits for the node's
+confirmation, and resubscribes after a reconnect. Subscription notifications go
+through a channel into the Dioxus runtime. Items are Markdown drawn by the
+`rich` renderer (`ui/src/rich.rs`); Freenet images load on click from the node,
+web images and links open outside. Contracts are decoded on the page.
+ponytail: no Web Worker yet; add clover-ui's when a big site stalls the page.
 
-- The node connection reconnects on its own.
-- A Web Worker decodes large archives.
-- Text goes through the `rich` renderer, and HTML content goes in sandboxed
-  `srcdoc` iframes.
+Routes live in the URL's `#…`: `all`, `starred`, `s=<source uri>`,
+`c=<collection id>`, `p=<persona hex>`, `devices`, `add`, each with an optional
+`&i=<item>` for the reader.
 
-Screens:
+- **Header**: "Sign in with Viso", then the persona's name and avatar, and Devices.
+- **Sidebar**: All items and Starred with unread counts, your collections
+  (🔒 private, 🌐 public), a "New collection" field, and followed collections.
+- **Timeline and reader**: sorted as in §4, each date labelled ("seen",
+  "page date", "updated", "edited"); mark all read; star; the reader shows the
+  text, attachments, the original link and native-app reply threads.
+- **Add source**: a `freenet:` address, a FreeNames address or an `https:` URL
+  into a chosen collection; autodiscovery for websites; following a collection
+  by its share link. Without signing in, a source can still be opened.
+- **Collection page**: owner's Viso profile and badge, sources with their status,
+  follows, Edit, "Make public…" with the irreversible confirmation (lists
+  clearnet URLs, offers to drop follows of private collections), Delete, copy
+  share link, Follow / Unfollow.
+- **Persona page**: the persona's index, with Follow buttons.
+- **Devices page**: this persona's devices, vault key status, Revoke, backup
+  export / import, sign out.
 
-- **Header**: "Sign in with Viso", then the persona's name and avatar.
-- **Sidebar**: collections (🔒 private, 🌐 public) and their sources, with unread counts.
-- **Timeline**: sorted by `ts`. It shows where each date came from ("seen" or
-  "edited") and threads native-app replies.
-- **Add source**: takes a `freenet:` address, a FreeNames address or an `https:`
-  URL, and runs autodiscovery.
-- **Collection page**: "Make public…" with an irreversible confirmation, a share
-  link `#c=<contract id>`, a Follow button, and the owner's Viso profile and badge.
+## 9. Build, test, deploy
 
-## 9. Build order
+Everything in steps 1–7 of the original build order is built; the clearnet
+helper (§7) comes later, on request.
 
-1. `clover-extract`: a `feed` module and `feed` kind, page timestamps in
-   `website.rs`, and the fixture corpus (in the clover-search repo).
-2. `rss-core`: model, seal/open and the timestamp chain, with tests.
-3. `collection-contract` and the devices contract: tests for the owner cert, the
-   one-way rule, merge convergence, and adding and revoking devices.
-4. `rss-delegate`.
-5. UI: Viso sign-in, home collection, Freenet feeds, timeline and reader.
-6. Collections: create, follow, make public, the index and persona pages.
-7. Native app sources through `clover_extract::read`.
-8. Deploy with `deploy-tool`.
-
-The clearnet helper (§7) comes later, on request.
+- Dev shell: clover-search's (`nix develop ~/clover-search`), which pins dx
+  0.7.10 and wasm-bindgen-cli 0.2.118.
+- `cargo test`: rss-core (collections, devices, sealing, sources), both
+  contracts through their interface, the delegate. Feed extraction is tested in
+  clover-extract.
+- `scripts/build-wasm.sh`: rebuilds the contract and delegate wasm in
+  `ui/contracts/`. Their hashes are contract and delegate keys: rebuild only on
+  purpose.
+- `scripts/e2e.sh`: a Playwright test (`ui/tests/e2e`) against a throwaway
+  `freenet local` node: sign-in (the test plays Viso), vault key and home,
+  a website source with autodiscovery and both kinds of dates, read and star,
+  a collection made public, the persona page, and everything after a reload.
+- `deploy-tool deploy` publishes the UI (`deploy.toml`, project id
+  `rss-reader`): keep the key, or the app path and every collection move.
 
 ## 10. Open questions
 
@@ -335,3 +393,9 @@ The clearnet helper (§7) comes later, on request.
 - 2026-12-08: private collections are encrypted under a vault key per persona,
   passed to new devices through a devices contract. Export / Import is only for
   when every device is lost.
+- 2026-12-08: the one-way rule is a merge order, `(visibility, version, sig)`,
+  instead of "reject private after public", which would not converge.
+- 2026-12-08: a revoke is only valid from a device with a newer Viso
+  certificate than the revoked one.
+- 2026-12-08: items that leave a feed are kept only when starred.
+- 2026-12-08: the end-to-end test is a Playwright test.

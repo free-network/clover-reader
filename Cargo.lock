@@ -3779,7 +3779,6 @@ dependencies = [
  "freenet-stdlib 0.12.3",
  "futures",
  "getrandom 0.2.17",
- "getrandom 0.4.4",
  "js-sys",
  "rss-core",
  "rss-delegate",

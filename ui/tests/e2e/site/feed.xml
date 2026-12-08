@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Test blog</title>
+    <link>index.html</link>
+    <description>A feed served from a Freenet website</description>
+    <item>
+      <title>First post</title>
+      <guid isPermaLink="false">first</guid>
+      <link>index.html</link>
+      <pubDate>Mon, 30 Nov 2026 14:00:00 CET</pubDate>
+      <description>&lt;p&gt;Hello from &lt;strong&gt;Freenet&lt;/strong&gt;.&lt;/p&gt;</description>
+    </item>
+    <item>
+      <title>An undated post</title>
+      <guid isPermaLink="false">second</guid>
+      <link>post.html</link>
+      <description>The feed gives no date for this one.</description>
+    </item>
+  </channel>
+</rss>
