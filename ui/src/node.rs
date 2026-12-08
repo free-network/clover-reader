@@ -101,6 +101,7 @@ impl Shared {
     fn answer_delegate(&self, r: Response) {
         let key = match &r {
             Response::Value { key, .. } | Response::Stored { key } | Response::Deleted { key } => Some(key.clone()),
+            Response::Exported { .. } => Some(clover_reader_delegate::EXPORT_KEY.to_owned()),
             Response::Error(_) => None,
         };
         let mut waiting = self.delegate.borrow_mut();
@@ -375,6 +376,7 @@ impl Node {
     pub async fn delegate(&self, req: Request) -> Result<Response, String> {
         let key = match &req {
             Request::Get { key } | Request::Put { key, .. } | Request::Delete { key } => key.clone(),
+            Request::Export { .. } => clover_reader_delegate::EXPORT_KEY.to_owned(),
         };
         let (tx, rx) = oneshot::channel();
         {

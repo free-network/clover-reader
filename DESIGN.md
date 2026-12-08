@@ -33,7 +33,8 @@ These come from clover-search DESIGN §1 and §6, and they shape the design.
 | `clover-extract::feed` (upstream, in clover-search) | Turns feed bytes into `Doc`s (§4). Also adds page timestamps to `website.rs` and a `feed` kind, so clover-search indexes feeds |
 | `clover-reader-core` (`core/`) | Contract parameters, the collection rules the contract enforces, source URIs; feature `client`: sealing collections and opening Viso's app secret. Used by the contract, the UI (wasm) and later the helper |
 | `clover-reader-collection-contract` (`collection-contract/`) | Signed by the persona's app key, versioned, private→public one way (§5) |
-| `clover-reader-delegate` (`delegate/`) | Per-app key-value store: the app key, the Viso certificate and app secret, and marks (§6) |
+| `clover-reader-delegate` (`delegate/`) | Per-app key-value store: the app key, the Viso certificate and app secret, and marks (§6); answers freenet-migrate exports (§5 "Upgrades") |
+| `clover-reader-pointer` (`tools/pointer/`) | Signs the freenet-migrate pointer records with the offline author key (§5 "Upgrades") |
 | `clover-reader-ui` (`ui/`) | Dioxus 0.7.10 web app (the same pin as clover-ui), deployed with `deploy-tool`; depends on `clover-extract` by path (`../clover-search`) |
 | `clover-reader-bridge` | Clearnet helper. **Documented only, not built** (§7) |
 
@@ -184,7 +185,7 @@ owner can read a private one. This linking to the persona is deliberate.
 ```
 Collection { v: 1, title, description,
              sources: [{ uri, title?, added }],
-             follows: [collection contract id],
+             follows: [collection reference],
              own:     [cid hex]            // home only }
 ```
 
@@ -207,13 +208,50 @@ The cost: V can't be rotated. A node the persona ever signed in on knows V
 for good, and signing out only forgets it on that node. Revoking a node means
 losing the Viso persona itself, as with every app that relies on Viso.
 
+### Upgrades (freenet-migrate)
+
+A contract or delegate key is `blake3(wasm ‖ params)`, so rebuilding
+`ui/contracts/*.wasm` re-keys every collection and empties the delegate.
+Clover Reader follows freenet-migrate (as River and Delta do):
+
+- **References, not ids.** Collections name each other, and share links name
+  collections, by `CollectionRef` = `<persona hex>.<cid hex>`
+  (`clover_reader_core::CollectionRef`): `follows`, the index, `#c=…`. The UI
+  derives the contract id from it and the current code hash, so references
+  survive upgrades.
+- **Lineage.** `ui/legacy.toml` is the predecessor registry;
+  `ui/build.rs` turns it into `CONTRACT_LINEAGE` / `DELEGATE_LINEAGE`
+  (freenet-migrate-build). `ui/contracts/RELEASED.toml` records the code hashes
+  of the published release, and the guard test (`ui/tests/migration_guard.rs`)
+  fails when a wasm differs from it without its released hash registered.
+- **Collections carry forward.** A collection the current contract doesn't hold
+  is probed for under each predecessor contract (`migrate_contract`, newest
+  first; silence is retried, not taken as absence), and the newest one found is
+  PUT under the current key by whichever client finds it. Its owner's signature
+  covers the parameters, not the code, so the carried state stays valid.
+- **The delegate exports.** This delegate answers `Request::Export` with
+  `freenet_migrate::handle_export_request` over the calling web app's slice
+  (`origin ‖ 0 ‖ *`, `OriginPolicy::SameWebApp`), so a successor can take every
+  secret. The import side (`migrate_delegate_secrets`) is wired in the first
+  version that has a predecessor delegate; until then a compile-time assertion
+  refuses a registered delegate predecessor.
+- **Pointers.** `scripts/publish-pointers.sh <version>` signs and publishes
+  freenet-migrate pointer records for `clover-reader.collection-contract` and
+  `clover-reader.delegate` with a dedicated author key kept offline
+  (`~/.config/clover-reader/pointer.key`), so third parties (clover-search, say)
+  follow upgrades with `resolve_app_pointer`. The author key is published in the
+  README.
+- **A release:** add the previous `RELEASED.toml` hashes to `legacy.toml`,
+  rebuild the wasm (`scripts/build-wasm.sh`), deploy, write the new hashes to
+  `RELEASED.toml`, publish the pointers with the next version.
+
 ### Fixed collections per persona
 
 - **home** (`cid = "home"`, always private). It holds the user's own follows and
   the list of their other collections' `cid`s. The UI never offers to make it
   public.
 - **index** (`cid = "index"`, always public). It holds the persona's public
-  collections as `follows`. It is written whenever a collection is made public or
+  collections as `follows` (references). It is written whenever a collection is made public or
   removed. `#p=<persona>` shows it, so you can follow a person through Viso.
 
 ### Making a collection public
@@ -231,7 +269,7 @@ private versions remain only as ciphertext.
 ### Following
 
 - Following a source adds it to a private collection, home by default.
-- Following a collection adds its contract id to `follows`. A public collection
+- Following a collection adds its reference to `follows`. A public collection
   can follow collections too, which lets people build curated aggregators.
 - The timeline is the union of the user's own sources and the sources of followed
   collections. Follows are resolved transitively up to depth 3, and a visited set
@@ -294,7 +332,7 @@ web images and links open outside. Contracts are decoded on the page.
 ponytail: no Web Worker yet; add clover-ui's when a big site stalls the page.
 
 Routes live in the URL's `#…`: `all`, `starred`, `s=<source uri>`,
-`c=<collection id>`, `p=<persona hex>`, `account`, `add`, each with an optional
+`c=<collection reference>`, `p=<persona hex>`, `account`, `add`, each with an optional
 `&i=<item>` for the reader.
 
 - **Header**: "Sign in with Viso", then the persona's name and avatar, and Account.
@@ -326,7 +364,8 @@ helper (§7) comes later, on request.
   clover-extract.
 - `scripts/build-wasm.sh`: rebuilds the contract and delegate wasm in
   `ui/contracts/`. Their hashes are contract and delegate keys: rebuild only on
-  purpose.
+  purpose, and follow §5 "Upgrades" when releasing a rebuild.
+- `scripts/publish-pointers.sh <version>`: the freenet-migrate pointer records (§5).
 - `scripts/e2e.sh`: a Playwright test (`ui/tests/e2e`) against a throwaway
   `freenet local` node: sign-in (the test plays Viso, app secret included), home,
   a website source with autodiscovery and both kinds of dates, read and star,
@@ -363,3 +402,6 @@ helper (§7) comes later, on request.
 - 2026-12-08: supersedes the devices contract: the vault key comes from Viso's
   per-app secret (`key=v1`), the same on every node of the persona; it can't be
   rotated, which was accepted.
+- 2026-12-08: Clover Reader follows freenet-migrate from its first release:
+  references instead of contract ids, a lineage registry with the hash guard,
+  collection carry-forward, delegate export, and pointer records.

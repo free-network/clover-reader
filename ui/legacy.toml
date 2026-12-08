@@ -1,0 +1,21 @@
+# freenet-migrate's predecessor registry (DESIGN.md §5 "Upgrades").
+#
+# Contract and delegate keys are hashes of their wasm, so a rebuild of
+# ui/contracts/*.wasm re-keys every collection and empties the delegate.
+# Before releasing a rebuild, add the RELEASED code hashes
+# (ui/contracts/RELEASED.toml) as the next generation here:
+#
+#   [[contract]]
+#   generation = 1
+#   code_hash  = "<base58 of the released collection contract>"
+#   note       = "v1"
+#
+#   [[delegate]]
+#   generation   = 1
+#   code_hash    = "<base58 of the released delegate>"
+#   delegate_key = "<blake3(code_hash ‖ params), params empty>"
+#   note         = "v1"
+#
+# The UI then finds collections under the old contract and carries them
+# forward; `cargo test -p clover-reader-ui` (the migration guard) fails until
+# a changed wasm's released hash is registered here.

@@ -8,7 +8,7 @@ use dioxus::prelude::*;
 use dioxus::core::spawn_forever;
 use futures::lock::Mutex;
 use clover_reader_core::collection::{self, Collection, SourceEntry, PRIVATE, PUBLIC};
-use clover_reader_core::{seal, Params, HOME, INDEX};
+use clover_reader_core::{seal, CollectionRef, Params, HOME, INDEX};
 
 use crate::identity::{self, Identity};
 use crate::{local, node, problem, util};
@@ -65,16 +65,32 @@ impl Coll {
     }
 }
 
-/// Contract id (base58) → collection.
+/// Collection reference (`<persona hex>.<cid hex>`, [`CollectionRef`]) → collection.
+/// References, not contract ids, name collections everywhere in the app and in
+/// follows and links: ids change with the contract code (DESIGN.md §5 "Upgrades").
 pub static COLLS: GlobalSignal<BTreeMap<String, Coll>> = Global::new(BTreeMap::new);
 
 thread_local! {
     /// Writes one at a time: each starts from the state the last one left.
     static WRITING: std::rc::Rc<Mutex<()>> = std::rc::Rc::new(Mutex::new(()));
+    /// Contract id → reference, for the node's notifications.
+    static BY_CONTRACT: std::cell::RefCell<BTreeMap<String, String>> = const { std::cell::RefCell::new(BTreeMap::new()) };
 }
 
+/// The reference of the collection with these parameters.
 pub fn id_of(raw_params: &[u8]) -> String {
-    node::contract_key(COLLECTION_WASM, raw_params).id().to_string()
+    let p = Params::decode(raw_params).expect("parameters we encoded");
+    CollectionRef { persona: p.persona, cid: p.cid }.to_string()
+}
+
+/// A reference's parameters, for this app.
+pub fn params_of(r: &str) -> Result<Vec<u8>, String> {
+    Ok(CollectionRef::parse(r)?.params(&util::app_path()).encode())
+}
+
+/// A reference's contract key under the current collection contract code.
+fn contract_key(r: &str) -> Result<freenet_stdlib::prelude::ContractKey, String> {
+    Ok(node::contract_key(COLLECTION_WASM, &params_of(r)?))
 }
 
 pub fn params_for(persona: &clover_reader_core::Key, cid: &[u8]) -> Vec<u8> {
@@ -101,7 +117,7 @@ pub fn home() -> Option<Collection> {
     COLLS.read().get(&home_id()?)?.open().cloned()
 }
 
-/// The user's own collections other than home: `(id, cid)`.
+/// The user's own collections other than home: `(reference, cid)`.
 pub fn own() -> Vec<(String, Vec<u8>)> {
     let (Some(home), Some(me)) = (home(), identity::me()) else { return vec![] };
     home.own
@@ -111,49 +127,93 @@ pub fn own() -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// Starts watching collection `id`. Without `raw` params, they come with the
-/// contract code (followed collections are known by id only).
-pub fn watch(id: &str, raw: Option<Vec<u8>>) {
-    let params = raw.as_deref().and_then(|r| Params::decode(r).ok());
-    if let Some(c) = COLLS.peek().get(id) {
-        // first watched by id only (and not found): take the params now known
-        if c.params.is_none() && params.is_some() {
-            if let Some(c) = COLLS.write().get_mut(id) {
-                c.params = params;
-                c.raw = raw.unwrap_or_default();
-            }
-        }
+/// Starts watching the collection with reference `r`. One the current contract
+/// doesn't hold yet is looked for under the predecessor contracts
+/// ([`carry_forward`]).
+pub fn watch(r: &str) {
+    if COLLS.peek().contains_key(r) {
         return;
     }
+    let (raw, key) = match params_of(r).and_then(|raw| Ok((raw.clone(), contract_key(r)?))) {
+        Ok(x) => x,
+        Err(e) => {
+            COLLS.write().insert(r.to_owned(), Coll { params: None, raw: vec![], state: None, content: Content::Bad(e) });
+            return;
+        }
+    };
+    BY_CONTRACT.with(|b| b.borrow_mut().insert(key.id().to_string(), r.to_owned()));
     COLLS.write().insert(
-        id.to_owned(),
-        Coll { params, raw: raw.clone().unwrap_or_default(), state: None, content: Content::Loading },
+        r.to_owned(),
+        Coll { params: Params::decode(&raw).ok(), raw: raw.clone(), state: None, content: Content::Loading },
     );
-    let id = id.to_owned();
+    let r = r.to_owned();
     spawn_forever(async move {
-        let instance = match node::instance_id(&id) {
-            Ok(i) => i,
-            Err(e) => return set_content(&id, Content::Bad(e)),
-        };
-        match local::node().get(instance, raw.is_none(), Some(true), 3).await {
-            Ok(None) => set_content(&id, Content::Missing),
-            Ok(Some(got)) => {
-                if let Some((code_hash, p)) = got.code {
-                    let ours = freenet_stdlib::prelude::ContractCode::from(COLLECTION_WASM.to_vec()).hash_str();
-                    if code_hash != ours {
-                        return set_content(&id, Content::Bad("not an clover-reader collection".into()));
-                    }
-                    let params = Params::decode(&p).ok();
-                    if let Some(c) = COLLS.write().get_mut(&id) {
-                        c.params = params;
-                        c.raw = p;
-                    }
-                }
-                received(&id, &got.state);
+        match local::node().get(*key.id(), false, Some(true), 3).await {
+            Ok(None) => {
+                set_content(&r, Content::Missing);
+                carry_forward(&r, raw).await;
             }
-            Err(e) => set_content(&id, Content::Bad(e)),
+            Ok(Some(got)) => {
+                apply(&r, &got.state);
+            }
+            Err(e) => set_content(&r, Content::Bad(e)),
         }
     });
+}
+
+/// freenet-migrate's backward probe (DESIGN.md §5 "Upgrades"): a collection
+/// missing under the current contract may live under a predecessor's. The
+/// newest one found is merged in and PUT under the current key; its owner's
+/// signature covers the parameters, not the code, so it stays valid.
+async fn carry_forward(r: &str, raw: Vec<u8>) {
+    use freenet_migrate::{migrate_contract, Outcome, ProbeAnswer, ProbeIo, ProbeStateOps, SelectionPolicy};
+
+    struct Ops(Vec<u8>);
+    impl ProbeStateOps for Ops {
+        type State = Option<collection::State>;
+        fn decode(&self, bytes: &[u8]) -> Option<Self::State> {
+            collection::State::decode_valid(&self.0, bytes).ok().map(Some)
+        }
+        fn is_real(&self, state: &Self::State) -> bool {
+            state.is_some()
+        }
+        fn merge_with_local(&self, recovered: Self::State, local: &Self::State) -> Self::State {
+            match recovered {
+                Some(r) => Some(collection::merge(local.clone(), r)),
+                None => local.clone(),
+            }
+        }
+    }
+    struct Io;
+    impl ProbeIo for Io {
+        type Error = String;
+        async fn get(&mut self, id: freenet_stdlib::prelude::ContractInstanceId) -> Result<ProbeAnswer, String> {
+            Ok(match local::node().get(id, false, None, 1).await {
+                Ok(Some(got)) => ProbeAnswer::State(got.state),
+                Ok(None) => ProbeAnswer::Absent,
+                // silence is not absence: the probe retries on a later load
+                Err(_) => ProbeAnswer::Unknown,
+            })
+        }
+    }
+
+    let params = freenet_stdlib::prelude::Parameters::from(raw.clone());
+    let outcome = migrate_contract(
+        Ops(raw.clone()),
+        &mut Io,
+        None,
+        &params,
+        crate::lineage::CONTRACT_LINEAGE,
+        SelectionPolicy::NewestFirstWins,
+    )
+    .await;
+    if let Ok(Outcome::Recovered { merged: Some(state), .. }) = outcome {
+        let bytes = state.encode();
+        apply(r, &bytes);
+        if let Err(e) = local::node().put(COLLECTION_WASM, raw, bytes).await {
+            problem(format!("could not carry a collection over to the current contract: {e}"));
+        }
+    }
 }
 
 fn set_content(id: &str, content: Content) {
@@ -162,29 +222,36 @@ fn set_content(id: &str, content: Content) {
     }
 }
 
-/// A collection state arrived; false if `id` isn't a watched collection.
-pub fn received(id: &str, bytes: &[u8]) -> bool {
-    let Some(coll) = COLLS.peek().get(id).cloned() else { return false };
+/// A state the node sent for contract `contract_id`; false if it isn't a watched collection.
+pub fn received(contract_id: &str, bytes: &[u8]) -> bool {
+    match BY_CONTRACT.with(|b| b.borrow().get(contract_id).cloned()) {
+        Some(r) => {
+            apply(&r, bytes);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Merges a state into collection `r` and opens it.
+fn apply(r: &str, bytes: &[u8]) {
+    let Some(coll) = COLLS.peek().get(r).cloned() else { return };
     if bytes.is_empty() {
         if coll.state.is_none() {
-            set_content(id, Content::Missing);
+            set_content(r, Content::Missing);
         }
-        return true;
+        return;
     }
     let incoming = match collection::State::decode_valid(&coll.raw, bytes) {
         Ok(s) => s,
-        Err(e) => {
-            set_content(id, Content::Bad(format!("invalid state: {e}")));
-            return true;
-        }
+        Err(e) => return set_content(r, Content::Bad(format!("invalid state: {e}"))),
     };
     let state = collection::merge(coll.state.clone(), incoming);
     let content = open(&coll.raw, coll.params.as_ref(), &state);
-    if let Some(c) = COLLS.write().get_mut(id) {
+    if let Some(c) = COLLS.write().get_mut(r) {
         c.state = Some(state);
         c.content = content;
     }
-    true
 }
 
 fn open(raw: &[u8], params: Option<&Params>, state: &collection::State) -> Content {
@@ -231,9 +298,8 @@ async fn write_locked(cid: &[u8], visibility: u8, content: Collection) -> Result
     let me: Identity = identity::me().ok_or("sign in first")?;
     let raw = params_for(&me.persona, cid);
     let id = id_of(&raw);
-    watch(&id, Some(raw.clone()));
+    watch(&id);
     let held = COLLS.peek().get(&id).and_then(|c| c.state.clone());
-    debug_assert!(COLLS.peek().get(&id).is_some_and(|c| c.params.is_some()));
     if held.as_ref().is_some_and(|s| s.is_public()) && visibility == PRIVATE {
         return Err("a public collection can't be made private again".into());
     }
@@ -251,7 +317,7 @@ async fn write_locked(cid: &[u8], visibility: u8, content: Collection) -> Result
     let bytes = state.encode();
     let exists = held.is_some();
     // apply locally first, so the next edit starts from it
-    received(&id, &bytes);
+    apply(&id, &bytes);
     let r = if exists {
         local::node().update(node::contract_key(COLLECTION_WASM, &raw), bytes).await
     } else {
@@ -268,7 +334,7 @@ pub async fn edit(cid: &[u8], f: impl FnOnce(&mut Collection)) -> Result<(), Str
     let _guard = lock.lock().await;
     let raw = my_params(cid).ok_or("sign in first")?;
     let id = id_of(&raw);
-    watch(&id, Some(raw));
+    watch(&id);
     // a collection still being looked up: wait for it (a missing one takes a few retries)
     for _ in 0..300 {
         if !matches!(get(&id).map(|c| c.content), Some(Content::Loading)) {
@@ -299,7 +365,7 @@ pub async fn edit(cid: &[u8], f: impl FnOnce(&mut Collection)) -> Result<(), Str
 pub async fn ensure_home() {
     let Some(raw) = my_params(HOME) else { return };
     let id = id_of(&raw);
-    watch(&id, Some(raw));
+    watch(&id);
     let missing = matches!(get(&id).map(|c| c.content), Some(Content::Missing));
     if missing {
         if let Err(e) = edit(HOME, |c| c.title = "Home".into()).await {
@@ -308,7 +374,7 @@ pub async fn ensure_home() {
     }
 }
 
-/// A new private collection, listed in home. Returns its contract id.
+/// A new private collection, listed in home. Returns its reference.
 pub async fn create(title: &str) -> Result<String, String> {
     let cid: [u8; 16] = util::random();
     let content = Collection { v: 1, title: title.trim().to_owned(), ..Default::default() };
@@ -361,8 +427,9 @@ pub async fn remove_source(cid: &[u8], uri: &str) -> Result<(), String> {
     edit(cid, |c| c.sources.retain(|s| s.uri != uri)).await
 }
 
+/// Follows collection `id` (a reference) from the user's collection `into`.
 pub async fn follow(into: &[u8], id: &str) -> Result<(), String> {
-    node::instance_id(id)?;
+    let id = &CollectionRef::parse(id)?.to_string();
     edit(into, |c| {
         if !c.follows.iter().any(|f| f == id) {
             c.follows.push(id.to_owned());
@@ -406,19 +473,12 @@ pub fn my_roots() -> Vec<String> {
 /// Watches everything reachable from `roots` (call again as collections arrive).
 pub fn watch_reachable(roots: &[String]) {
     for (id, _) in reachable(roots) {
-        if !COLLS.peek().contains_key(&id) {
-            // our own come with known params; others by id
-            let mine = [HOME.to_vec(), INDEX.to_vec()]
-                .into_iter()
-                .chain(own().into_iter().map(|(_, cid)| cid))
-                .find(|cid| my_params(cid).is_some_and(|p| id_of(&p) == id));
-            watch(&id, mine.and_then(|cid| my_params(&cid)));
-        }
+        watch(&id);
     }
 }
 
 /// Every source in the collections reachable from `roots`, with the
-/// collections listing it: uri → (title, collection ids).
+/// collections listing it: uri → (title, collection references).
 pub fn sources(roots: &[String]) -> BTreeMap<String, (Option<String>, Vec<String>)> {
     let reach = reachable(roots);
     let colls = COLLS.read();

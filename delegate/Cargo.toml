@@ -10,6 +10,9 @@ ciborium.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true
 freenet-stdlib = { workspace = true, optional = true, features = ["contract"] }
+# Export to a successor delegate (DESIGN.md §5 "Upgrades"): this generation
+# must answer it, or a future rebuild strands its secrets.
+freenet-migrate = { version = "0.8", default-features = false, features = ["delegate"], optional = true }
 # NOTE: no rand/getrandom: the delegate runtime has no backend
 # (freenet/river#241). The UI generates keys and stores them here.
 
@@ -19,5 +22,5 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["delegate", "freenet-main-delegate"]
 # The delegate itself; the UI uses only the message types (no default features).
-delegate = ["dep:freenet-stdlib"]
+delegate = ["dep:freenet-stdlib", "dep:freenet-migrate"]
 freenet-main-delegate = []

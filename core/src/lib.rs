@@ -64,6 +64,35 @@ impl Params {
     }
 }
 
+/// A collection as other collections and links name it: its owner and `cid`
+/// (`<persona hex>.<cid hex>`). Not its contract id, which changes whenever the
+/// contract code does; the id is derived from this and the current code hash
+/// (DESIGN.md §5 "Upgrades").
+#[derive(Clone, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
+pub struct CollectionRef {
+    pub persona: Key,
+    pub cid: Vec<u8>,
+}
+
+impl CollectionRef {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let (p, c) = s.trim().split_once('.').ok_or("expected <persona hex>.<collection id hex>")?;
+        let persona: Key = unhex(p).and_then(|b| b.try_into().ok()).ok_or("bad persona key")?;
+        let cid = unhex(c).filter(|c| !c.is_empty() && c.len() <= MAX_CID).ok_or("bad collection id")?;
+        Ok(CollectionRef { persona, cid })
+    }
+
+    pub fn params(&self, app_path: &str) -> Params {
+        Params::new(self.persona, app_path, &self.cid)
+    }
+}
+
+impl std::fmt::Display for CollectionRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", hex(&self.persona), hex(&self.cid))
+    }
+}
+
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> {
     let mut out = vec![];
     ciborium::ser::into_writer(v, &mut out).expect("CBOR into a Vec");
@@ -83,4 +112,20 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collection_refs_round_trip() {
+        let r = CollectionRef { persona: [0xab; 32], cid: HOME.to_vec() };
+        let s = r.to_string();
+        assert_eq!(s, format!("{}.686f6d65", "ab".repeat(32)));
+        assert_eq!(CollectionRef::parse(&s).unwrap(), r);
+        for bad in ["", "ab.cd", "zz.686f6d65", &format!("{}.", "ab".repeat(32))] {
+            assert!(CollectionRef::parse(bad).is_err(), "{bad}");
+        }
+    }
 }

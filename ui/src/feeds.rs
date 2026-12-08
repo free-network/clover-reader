@@ -430,10 +430,24 @@ pub fn thread(uri: &str, key: &str) -> Vec<(Doc, usize)> {
     read::thread(&v.docs, key).into_iter().map(|(d, depth)| (d.clone(), depth)).collect()
 }
 
-/// Every item of `uris`, newest first.
+/// Every item of `uris`, newest first. One feed reached through several
+/// sources (a site, and its feed file by path) shows its items once.
 pub fn timeline(uris: &BTreeSet<String>) -> Vec<Item> {
     let feeds = FEEDS.read();
-    let mut all: Vec<Item> = uris.iter().filter_map(|u| feeds.get(u)).flat_map(|v| v.items.iter().cloned()).collect();
+    let mut seen = BTreeSet::new();
+    let mut all: Vec<Item> = vec![];
+    for (uri, v) in uris.iter().filter_map(|u| Some((u, feeds.get(u)?))) {
+        // what the source resolved to: the same contract and file is the same feed
+        let feed = match (&v.contract, &v.path) {
+            (Some(c), p) => format!("{c}/{}", p.as_deref().unwrap_or("")),
+            (None, _) => uri.clone(),
+        };
+        for i in &v.items {
+            if seen.insert((feed.clone(), i.key().to_owned())) {
+                all.push(i.clone());
+            }
+        }
+    }
     all.sort_by(|a, b| b.sort_ts.cmp(&a.sort_ts).then_with(|| a.id().cmp(&b.id())));
     all
 }

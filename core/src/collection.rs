@@ -40,7 +40,7 @@ pub struct Collection {
     pub title: String,
     pub description: String,
     pub sources: Vec<SourceEntry>,
-    /// Followed collections, by contract id (base58).
+    /// Followed collections, as [`crate::CollectionRef`]s (`<persona hex>.<cid hex>`).
     pub follows: Vec<String>,
     /// The persona's other collections' `cid`s (hex); home only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

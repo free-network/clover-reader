@@ -4,6 +4,19 @@
 
 #[cfg(target_arch = "wasm32")]
 mod feeds;
+/// Predecessor contract and delegate generations (ui/legacy.toml).
+#[cfg(target_arch = "wasm32")]
+mod lineage {
+    include!(concat!(env!("OUT_DIR"), "/lineage.rs"));
+
+    // The first version with a predecessor delegate must import its secrets
+    // (freenet_migrate::migrate_delegate_secrets, the export this delegate
+    // answers): wire that in identity::start before registering one.
+    const _: () = assert!(
+        DELEGATE_LINEAGE.is_empty(),
+        "a predecessor delegate is registered: wire freenet_migrate::migrate_delegate_secrets (DESIGN.md §5 Upgrades)"
+    );
+}
 #[cfg(target_arch = "wasm32")]
 mod identity;
 #[cfg(target_arch = "wasm32")]

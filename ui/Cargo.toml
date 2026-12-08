@@ -22,6 +22,8 @@ dioxus = { version = "=0.7.10", features = ["web"] }
 # Feed, page and native app extraction (DESIGN.md §4), shared with clover-search.
 clover-extract = { git = "https://github.com/free-network/clover-search", rev = "ae7f178c4d7122dd7134185385c14715287b98a3" }
 freenet-stdlib = { workspace = true, features = ["net"] }
+# Pointer floors for clover-extract, and carrying collections forward from
+# predecessor contracts (DESIGN.md §5 "Upgrades").
 freenet-migrate = { version = "0.8", default-features = false }
 # Viso's identity state (profile, avatar, badge slots); AGPL.
 viso-core = { git = "https://github.com/scobru/viso", rev = "02a85032243ce9224d7ae9557f14d7ba7111ac95" }
@@ -42,3 +44,9 @@ web-sys = { version = "=0.3.95", features = [
 ] }
 # Browser randomness (app keys, vault keys, nonces).
 getrandom = { version = "0.2", features = ["js"] }
+
+[build-dependencies]
+freenet-migrate-build = "0.2"
+
+[dev-dependencies]
+freenet-migrate-build = "0.2"

@@ -672,9 +672,22 @@ name = "clover-reader-delegate"
 version = "0.1.0"
 dependencies = [
  "ciborium",
+ "freenet-migrate",
  "freenet-stdlib 0.12.3",
  "serde",
  "serde_bytes",
+]
+
+[[package]]
+name = "clover-reader-pointer"
+version = "0.1.0"
+dependencies = [
+ "bs58",
+ "ed25519-dalek 2.2.0",
+ "freenet-migrate",
+ "freenet-stdlib 0.12.3",
+ "futures",
+ "rand 0.8.8",
 ]
 
 [[package]]
@@ -691,6 +704,7 @@ dependencies = [
  "dioxus",
  "ed25519-dalek 2.2.0",
  "freenet-migrate",
+ "freenet-migrate-build",
  "freenet-stdlib 0.12.3",
  "futures",
  "getrandom 0.2.17",

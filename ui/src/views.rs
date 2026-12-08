@@ -92,15 +92,11 @@ fn source_title(uri: &str, given: Option<&str>) -> String {
 }
 
 fn unread(uris: &BTreeSet<String>) -> usize {
-    let feeds = FEEDS.read();
     let marks = MARKS.read();
-    uris.iter()
-        .filter_map(|u| Some((u, feeds.get(u)?)))
-        .map(|(u, f)| {
-            let m = marks.get(u);
-            f.items.iter().filter(|i| !m.is_some_and(|m| m.read.contains(i.key()))).count()
-        })
-        .sum()
+    feeds::timeline(uris)
+        .iter()
+        .filter(|i| !marks.get(&i.uri).is_some_and(|m| m.read.contains(i.key())))
+        .count()
 }
 
 fn uris_of(roots: &[String]) -> BTreeSet<String> {
@@ -166,7 +162,21 @@ fn Header() -> Element {
     let up = CONNECTED();
     rsx! {
         header { class: "header",
-            a { class: "brand", href: "#all", "data-freenet-no-intercept": "true", "Clover Reader" }
+            a { class: "brand", href: "#all", "data-freenet-no-intercept": "true",
+                // the Clover Reader mark: feed arcs in four directions
+                svg { view_box: "0 0 64 64", fill: "none", stroke: "#f97316", stroke_width: "4", stroke_linecap: "round", "aria-hidden": "true",
+                    circle { cx: "32", cy: "32", r: "4", fill: "#f97316", stroke: "none" }
+                    path { d: "M32 20 A12 12 0 0 1 44 32" }
+                    path { d: "M44 32 A12 12 0 0 1 32 44" }
+                    path { d: "M32 44 A12 12 0 0 1 20 32" }
+                    path { d: "M20 32 A12 12 0 0 1 32 20" }
+                    path { d: "M38 10 A22 22 0 0 1 54 26" }
+                    path { d: "M54 38 A22 22 0 0 1 38 54" }
+                    path { d: "M26 54 A22 22 0 0 1 10 38" }
+                    path { d: "M10 26 A22 22 0 0 1 26 10" }
+                }
+                "Clover Reader"
+            }
             span { class: if up { "dot up" } else { "dot down" } }
             span { class: "status", if up { "Connected" } else { "Connecting…" } }
             span { class: "spacer" }
@@ -476,7 +486,7 @@ fn SourceStatus(uri: String) -> Element {
 fn CollectionPage(id: String, route: Route, item: Option<String>) -> Element {
     use_effect({
         let id = id.clone();
-        move || store::watch(&id, None)
+        move || store::watch(&id)
     });
     let Some(coll) = COLLS.read().get(&id).cloned() else {
         return rsx! { p { class: "hint", "Loading…" } };
@@ -662,7 +672,7 @@ fn MakePublic(cid: Vec<u8>, content: Collection, done: EventHandler<()>) -> Elem
             if !private_own.is_empty() {
                 label {
                     input { r#type: "checkbox", checked: drop(), onchange: move |e| drop.set(e.checked()) }
-                    " Remove the {private_own.len()} follows of your own private collections (else their ids are published)"
+                    " Remove the {private_own.len()} follows of your own private collections (else their references are published)"
                 }
             }
             button {
@@ -737,7 +747,7 @@ fn FollowForm(into: Vec<u8>) -> Element {
                 link.set(String::new());
                 run(async move { store::follow(&into, &id).await });
             },
-            input { r#type: "text", placeholder: "Follow a collection: its share link or id", value: "{link}", oninput: move |e| link.set(e.value()) }
+            input { r#type: "text", placeholder: "Follow a collection: its share link or reference", value: "{link}", oninput: move |e| link.set(e.value()) }
             button { r#type: "submit", "Follow" }
         }
     }
@@ -795,7 +805,7 @@ fn PersonaPage(persona: Key) -> Element {
         let index = index.clone();
         move || {
             identity::fetch_profile(persona);
-            store::watch(&index, Some(store::params_for(&persona, INDEX)));
+            store::watch(&index);
         }
     });
     let coll = COLLS.read().get(&index).cloned();
