@@ -1,7 +1,7 @@
 [workspace]
-members = ["core", "collection-contract", "devices-contract", "delegate"]
+members = ["core", "collection-contract", "devices-contract", "delegate", "ui"]
 # The UI is wasm-only: build it with `dx`, check it with --target wasm32-unknown-unknown.
-default-members = ["core", "collection-contract", "devices-contract", "delegate"]
+default-members = ["core", "collection-contract", "devices-contract", "delegate", "ui"]
 resolver = "2"
 
 [workspace.package]

@@ -1,0 +1,252 @@
+//! Who is signed in (DESIGN.md §5 "Sign-in"), as in freewiki: the app key is
+//! made here, Viso signs the challenge `wd1.<app key>.<nonce>` for this app's
+//! URL, and the callback's proof becomes the certificate. Profiles and badges
+//! come from personas' Viso identity contracts. Kept in the delegate.
+
+use std::collections::BTreeMap;
+
+use dioxus::prelude::*;
+use ed25519_dalek::SigningKey;
+use rss_core::{Badge, Cert, Credential, Key};
+use serde::{Deserialize, Serialize};
+
+use crate::{local, node, problem, util};
+
+pub static IDENTITY: GlobalSignal<Option<Identity>> = Global::new(|| None);
+/// Names and avatars by persona, from Viso profiles.
+pub static PROFILES: GlobalSignal<BTreeMap<Key, Profile>> = Global::new(BTreeMap::new);
+
+/// The Viso site's contract key (Viso's docs).
+pub const VISO_SITE: &str = "GzHy3jnEtj26EoGqMsBpoawcY378hK9kp91rTcNYiAac";
+/// Viso's identity contract code hash (viso-client `IDENTITY_CODE_HASH`).
+const VISO_IDENTITY_CODE_HASH: &str = "3DWnYfkZE9BZrAjNNpSWcYKk5wJ3bhSHWfrjksfEztkg";
+pub const STORE_KEY: &str = "identity";
+const PENDING_KEY: &str = "signin-pending";
+
+/// A signed-in persona on this node: its app key and Viso's proof for it.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Identity {
+    #[serde(with = "serde_bytes")]
+    pub persona: Key,
+    #[serde(with = "serde_bytes")]
+    pub app_secret: [u8; 32],
+    pub cert: Cert,
+    /// A PoH or ghostkey badge, shown on public collections.
+    pub badge: Option<Badge>,
+}
+
+impl Identity {
+    pub fn app_key(&self) -> SigningKey {
+        SigningKey::from_bytes(&self.app_secret)
+    }
+}
+
+#[derive(Clone, PartialEq, Default)]
+pub struct Profile {
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    challenge: String,
+    #[serde(with = "serde_bytes")]
+    app_secret: [u8; 32],
+    base: String,
+}
+
+pub fn me() -> Option<Identity> {
+    IDENTITY.read().clone()
+}
+
+/// A persona's display name: its profile's, else a short key.
+pub fn name(k: &Key) -> String {
+    PROFILES
+        .read()
+        .get(k)
+        .map(|p| p.name.clone())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| util::short(&util::hex(k)))
+}
+
+pub fn avatar(k: &Key) -> Option<String> {
+    PROFILES.read().get(k).and_then(|p| p.avatar.clone())
+}
+
+/// Loads the stored identity, and finishes a sign-in Viso called back to.
+pub async fn start() {
+    match local::get::<Identity>(STORE_KEY).await {
+        Ok(Some(id)) => set(Some(id)),
+        Ok(None) => {}
+        Err(e) => problem(format!("could not read the sign-in: {e}")),
+    }
+    let search = util::window().location().search().unwrap_or_default();
+    let Ok(q) = web_sys::UrlSearchParams::new_with_str(&search) else { return };
+    match q.get("viso").as_deref() {
+        Some("ok") => {
+            if let Err(e) = finish_sign_in(&q).await {
+                problem(format!("sign-in failed: {e}"));
+            }
+        }
+        Some("denied") => problem("sign-in cancelled in Viso".into()),
+        _ => return,
+    }
+    // drop the callback's query from the address bar
+    let l = util::window().location();
+    let clean = format!("{}{}", l.pathname().unwrap_or_default(), l.hash().unwrap_or_default());
+    if let Ok(h) = util::window().history() {
+        let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&clean));
+    }
+}
+
+pub fn set(id: Option<Identity>) {
+    let persona = id.as_ref().map(|i| i.persona);
+    *IDENTITY.write() = id;
+    if let Some(p) = persona {
+        fetch_profile(p);
+    }
+}
+
+/// "Sign in with Viso": a fresh app key, then Viso.
+pub fn sign_in() {
+    spawn(async {
+        let app = SigningKey::from_bytes(&util::random());
+        let challenge =
+            format!("wd1.{}.{}", util::hex(app.verifying_key().as_bytes()), util::hex(&util::random::<16>()));
+        let base = util::base_url();
+        let p = Pending { challenge: challenge.clone(), app_secret: app.to_bytes(), base: base.clone() };
+        if let Err(e) = local::put(PENDING_KEY, &p).await {
+            problem(format!("could not start the sign-in: {e}"));
+            return;
+        }
+        let ret = util::encode_uri(&base);
+        util::navigate(&format!(
+            "{}/v1/contract/web/{VISO_SITE}/?connect=v1&challenge={challenge}&return={ret}",
+            util::node_origin()
+        ));
+    });
+}
+
+async fn finish_sign_in(q: &web_sys::UrlSearchParams) -> Result<(), String> {
+    let pending: Pending = local::get(PENDING_KEY).await?.ok_or("no sign-in was started here")?;
+    let _ = local::delete(PENDING_KEY).await;
+    let field = |k: &str| q.get(k).ok_or(format!("Viso's answer lacks {k}"));
+    let challenge = field("challenge")?;
+    if challenge != pending.challenge {
+        return Err("Viso answered another sign-in".into());
+    }
+    let ts: u64 = field("ts")?.parse().map_err(|_| "bad ts")?;
+    if util::now_ms().abs_diff(ts) > 10 * 60 * 1000 {
+        return Err("Viso's answer is stale".into());
+    }
+    let persona: Key = rss_core::unhex(&field("pk")?.to_ascii_lowercase())
+        .and_then(|b| b.try_into().ok())
+        .ok_or("bad persona key")?;
+    let cert = Cert { base: pending.base, challenge, ts, sig: field("sig")? };
+    let app = SigningKey::from_bytes(&pending.app_secret);
+    let k = viso_auth::owner_app_key(&persona, &util::app_path(), &cert)?;
+    if k != app.verifying_key() {
+        return Err("Viso signed for another app key".into());
+    }
+    let id = Identity { persona, app_secret: pending.app_secret, cert, badge: None };
+    local::put(STORE_KEY, &id).await?;
+    set(Some(id));
+    Ok(())
+}
+
+/// Forgets the sign-in on this node. Collections stay on the network; the
+/// vault keys stay in the delegate for the next sign-in of this persona.
+pub fn sign_out() {
+    *IDENTITY.write() = None;
+    spawn(async {
+        if let Err(e) = local::delete(STORE_KEY).await {
+            problem(format!("could not forget the sign-in: {e}"));
+        }
+    });
+}
+
+/// GETs a persona's Viso identity contract: profile, avatar and, for the
+/// signed-in persona, a badge.
+pub fn fetch_profile(persona: Key) {
+    if PROFILES.peek().contains_key(&persona) {
+        return;
+    }
+    PROFILES.write().insert(persona, Profile::default());
+    spawn(async move {
+        let Ok(pk) = ed25519_dalek::VerifyingKey::from_bytes(&persona) else { return };
+        let Ok(params) = viso_core::to_cbor(&viso_core::state::IdentityParamsV1 { version: 1, pubkey: pk }) else {
+            return;
+        };
+        let Ok(key) = freenet_stdlib::prelude::ContractKey::from_params(
+            VISO_IDENTITY_CODE_HASH,
+            freenet_stdlib::prelude::Parameters::from(params),
+        ) else {
+            return;
+        };
+        match local::node().get(*key.id(), false, None, 2).await {
+            Ok(Some(got)) => viso_state(persona, &got.state),
+            Ok(None) => {}
+            Err(e) => web_sys::console::warn_1(&format!("Viso profile of {}: {e}", util::hex(&persona)).into()),
+        }
+    });
+}
+
+fn viso_state(persona: Key, bytes: &[u8]) {
+    use viso_core::state::{check_slot, IdentityStateV1};
+    let Ok(state) = viso_core::from_cbor::<IdentityStateV1>(bytes) else { return };
+    let Ok(pk) = ed25519_dalek::VerifyingKey::from_bytes(&persona) else { return };
+    if state.destroyed.is_some() {
+        return;
+    }
+    let slot = |name: &str| {
+        state
+            .slots
+            .get(name)
+            .filter(|s| check_slot(s, name, &pk).is_ok() && !s.bytes.is_empty())
+            .map(|s| s.bytes.clone())
+    };
+    let mut p = Profile::default();
+    if let Some(b) = slot("profile") {
+        #[derive(Deserialize)]
+        struct P {
+            name: String,
+        }
+        if let Ok(v) = viso_core::from_cbor::<P>(&b) {
+            p.name = v.name.chars().take(64).collect();
+        }
+    }
+    if let Some(b) = slot("avatar") {
+        let mime = if b.starts_with(b"RIFF") { "image/webp" } else { "image/png" };
+        p.avatar = util::blob_url(&b, mime);
+    }
+    PROFILES.write().insert(persona, p);
+
+    let Some(mut me) = IDENTITY.peek().clone().filter(|i| i.persona == persona && i.badge.is_none()) else { return };
+    // the first badge that checks out, as the collection contract checks it
+    let badges = [slot("poh:github").map(Badge::Poh), slot("poh:google").map(Badge::Poh), slot("ghostkey").map(Badge::Ghostkey)];
+    for badge in badges.into_iter().flatten() {
+        let cred = Credential { persona, cert: me.cert.clone(), badge: badge.clone() };
+        if cred.check(&util::app_path()).is_ok() {
+            me.badge = Some(badge);
+            *IDENTITY.write() = Some(me.clone());
+            spawn(async move {
+                if let Err(e) = local::put(STORE_KEY, &me).await {
+                    problem(format!("could not save the badge: {e}"));
+                }
+            });
+            return;
+        }
+    }
+}
+
+/// A badge's label: "github", "google", "ghostkey".
+pub fn badge_label(persona: &Key, cert: &Cert, badge: &Badge) -> Option<String> {
+    let cred = Credential { persona: *persona, cert: cert.clone(), badge: badge.clone() };
+    match cred.check(&util::app_path()).ok()?.proof {
+        viso_auth::Proof::Poh { provider, .. } => Some(provider),
+        viso_auth::Proof::Ghostkey { .. } => Some("ghostkey".into()),
+    }
+}
+
+#[allow(dead_code)]
+fn _node_is_used(_: node::Event) {}

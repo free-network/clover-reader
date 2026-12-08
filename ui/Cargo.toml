@@ -1,0 +1,42 @@
+[package]
+name = "rss-ui"
+description = "rss-reader's web app: feeds and collections over Freenet contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rss-core = { workspace = true, features = ["client"] }
+rss-delegate.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+ciborium.workspace = true
+blake3.workspace = true
+
+# The app itself only exists in the browser; natively only `main` builds.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Pinned to the dx and wasm-bindgen-cli of clover-search's dev shell (dx
+# 0.7.10, wasm-bindgen-cli 0.2.118): dx refuses another version.
+dioxus = { version = "=0.7.10", features = ["web"] }
+# Feed, page and native app extraction (DESIGN.md §4), shared with clover-search.
+clover-extract = { path = "../../clover-search/crates/clover-extract" }
+freenet-stdlib = { workspace = true, features = ["net"] }
+freenet-migrate = { version = "0.8", default-features = false }
+# Viso's identity state (profile, avatar, badge slots); AGPL.
+viso-core = { git = "https://github.com/scobru/viso", rev = "02a85032243ce9224d7ae9557f14d7ba7111ac95" }
+viso-auth.workspace = true
+ed25519-dalek = { workspace = true, features = ["std"] }
+bs58 = "0.5"
+serde_json = "1"
+futures = "0.3"
+wasm-bindgen = "=0.2.118"
+wasm-bindgen-futures = "=0.4.68"
+js-sys = "=0.3.95"
+web-sys = { version = "=0.3.95", features = [
+    "Window", "Location", "History", "Document", "Element", "HtmlElement",
+    "WebSocket", "Blob", "BlobPropertyBag", "Url", "UrlSearchParams", "HashChangeEvent",
+    "Event", "EventTarget", "console", "Navigator", "Clipboard",
+] }
+# Browser randomness (app keys, vault keys, nonces).
+getrandom = { version = "0.2", features = ["js"] }
