@@ -81,13 +81,14 @@ fn go(r: &Route) {
 
 // ---- helpers ----
 
+/// The title a collection gave the source (`given`, else any loaded one's),
+/// else the feed's own, else the URI.
 fn source_title(uri: &str, given: Option<&str>) -> String {
-    let feeds = FEEDS.read();
-    feeds
-        .get(uri)
-        .map(|f| f.title.clone())
+    given
+        .map(str::to_owned)
         .filter(|t| !t.is_empty())
-        .or_else(|| given.map(str::to_owned).filter(|t| !t.is_empty()))
+        .or_else(|| store::given_title(uri))
+        .or_else(|| FEEDS.read().get(uri).map(|f| f.title.clone()).filter(|t| !t.is_empty()))
         .unwrap_or_else(|| uri.to_owned())
 }
 
@@ -476,6 +477,49 @@ fn SourcePage(uri: String, route: Route, item: Option<String>) -> Element {
     }
 }
 
+/// A source in a collection's list; its owner can rename or remove it.
+#[component]
+fn SourceRow(cid: Vec<u8>, uri: String, title: Option<String>, mine: bool) -> Element {
+    let mut renaming = use_signal(|| None::<String>);
+    let shown = source_title(&uri, title.as_deref());
+    rsx! {
+        li {
+            if let Some(name) = renaming() {
+                form {
+                    class: "rename",
+                    onsubmit: {
+                        let (cid, uri) = (cid.clone(), uri.clone());
+                        move |e: FormEvent| {
+                            e.prevent_default();
+                            let (cid, uri, name) = (cid.clone(), uri.clone(), renaming().unwrap_or_default());
+                            renaming.set(None);
+                            run(async move { store::rename_source(&cid, &uri, Some(name)).await });
+                        }
+                    },
+                    input { r#type: "text", "aria-label": "Source name", placeholder: "Empty: the feed's own title", value: "{name}", autofocus: true, oninput: move |e| renaming.set(Some(e.value())) }
+                    button { class: "primary", r#type: "submit", "Save" }
+                    button { r#type: "button", onclick: move |_| renaming.set(None), "Cancel" }
+                }
+            } else {
+                a { href: "#s={util::encode_uri(&uri)}", "data-freenet-no-intercept": "true", "{shown}" }
+            }
+            " "
+            SourceStatus { uri: uri.clone() }
+            span { class: "hint uri", " {uri}" }
+            if mine && renaming().is_none() {
+                button { class: "link-button", r#type: "button",
+                    onclick: { let t = title.clone().unwrap_or_else(|| shown.clone()); move |_| renaming.set(Some(t.clone())) },
+                    "Rename"
+                }
+                button { class: "link-button", r#type: "button",
+                    onclick: { let (cid, u) = (cid.clone(), uri.clone()); move |_| run({ let (cid, u) = (cid.clone(), u.clone()); async move { store::remove_source(&cid, &u).await } }) },
+                    "Remove"
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn SourceStatus(uri: String) -> Element {
     match FEEDS.read().get(&uri).map(|v| v.status.clone()) {
@@ -587,18 +631,7 @@ fn CollectionPage(id: String, route: Route, item: Option<String>) -> Element {
                 if c.sources.is_empty() { p { class: "hint", "No sources." } }
                 ul { class: "source-list",
                     for s in c.sources.iter() {
-                        li { key: "{s.uri}",
-                            a { href: "#s={util::encode_uri(&s.uri)}", "data-freenet-no-intercept": "true", "{source_title(&s.uri, s.title.as_deref())}" }
-                            " "
-                            SourceStatus { uri: s.uri.clone() }
-                            span { class: "hint uri", " {s.uri}" }
-                            if mine {
-                                button { class: "link-button", r#type: "button",
-                                    onclick: { let (cid, u) = (cid.clone(), s.uri.clone()); move |_| run({ let (cid, u) = (cid.clone(), u.clone()); async move { store::remove_source(&cid, &u).await } }) },
-                                    "Remove"
-                                }
-                            }
-                        }
+                        SourceRow { key: "{s.uri}", cid: cid.clone(), uri: s.uri.clone(), title: s.title.clone(), mine }
                     }
                 }
                 if mine { AddSourceForm { into: Some(cid.clone()) } }
@@ -699,8 +732,9 @@ fn MakePublic(cid: Vec<u8>, content: Collection, done: EventHandler<()>) -> Elem
 }
 
 #[component]
-fn AddSourceForm(into: Option<Vec<u8>>) -> Element {
-    let mut uri = use_signal(String::new);
+fn AddSourceForm(into: Option<Vec<u8>>, #[props(default)] picked: Option<Signal<String>>) -> Element {
+    let own = use_signal(String::new);
+    let mut uri = picked.unwrap_or(own);
     let mut title = use_signal(String::new);
     let choices = my_collections();
     let mut target = use_signal(|| into.clone().unwrap_or_else(|| HOME.to_vec()));
@@ -760,11 +794,64 @@ fn FollowForm(into: Vec<u8>) -> Element {
     }
 }
 
+/// The clover-search SDK, from clover-search's own web container on the same node.
+const SEARCH_SDK: &str = "/v1/contract/web/933fpshxJ83kA3CAPRqLqqPJge1bbdbZtqLwDAfZsEvN/search.js";
+/// The index types (`type:`) a source can be read from (DESIGN.md §3).
+const FOLLOWABLE_TYPES: &str = "feed website freebird river radica asocial";
+
+/// Search Freenet for sources (clover-search's `<clover-search>`, only followable
+/// types); a picked result is its contract, `freenet:<contract>`.
+#[component]
+fn SearchSources(pick: EventHandler<String>) -> Element {
+    let mut failed = use_signal(|| None::<String>);
+    use_effect(move || {
+        let mut js = document::eval(&format!(
+            r#"try {{
+                await import("{SEARCH_SDK}");
+                document.getElementById("source-search").onSearchSelect = (hit) => {{ dioxus.send({{ contract: hit.contract }}); }};
+            }} catch (e) {{ dioxus.send({{ error: String(e) }}); }}"#
+        ));
+        spawn(async move {
+            while let Ok(v) = js.recv::<serde_json::Value>().await {
+                match (v["contract"].as_str(), v["error"].as_str()) {
+                    (Some(c), _) => pick.call(format!("freenet:{c}")),
+                    (_, Some(e)) => failed.set(Some(e.to_owned())),
+                    _ => {}
+                }
+            }
+        });
+    });
+    rsx! {
+        clover-search {
+            id: "source-search",
+            "types": FOLLOWABLE_TYPES,
+            "placeholder": "Search Freenet for feeds, sites, Freebird authors, River rooms…",
+            "limit": "8",
+        }
+        if let Some(e) = failed() {
+            p { class: "hint", "Search is unavailable (clover-search didn't load: {e})." }
+        }
+    }
+}
+
 #[component]
 fn AddPage() -> Element {
+    let mut picked = use_signal(String::new);
+    let signed_in = IDENTITY.read().is_some();
     rsx! {
         section { class: "panel",
             h2 { "Add a source" }
+            SearchSources {
+                pick: move |uri: String| {
+                    if signed_in {
+                        picked.set(uri);
+                        // the form is below the results: bring it into view
+                        document::eval("document.querySelector('.add-source input')?.focus()");
+                    } else {
+                        go(&Route::Source(uri));
+                    }
+                },
+            }
             p { "A source is a feed or a Freenet app:" }
             ul {
                 li { code { "freenet:<contract>/blog/feed.xml" } " — a feed file in a Freenet website" }
@@ -772,8 +859,8 @@ fn AddPage() -> Element {
                 li { code { "freenet:<name>/…" } " — the same through a FreeNames name" }
                 li { code { "https://…" } " — a clearnet feed: kept, but not fetched yet" }
             }
-            if IDENTITY.read().is_some() {
-                AddSourceForm { into: None }
+            if signed_in {
+                AddSourceForm { into: None, picked }
                 h3 { "Follow a collection" }
                 FollowForm { into: HOME.to_vec() }
             } else {

@@ -352,7 +352,17 @@ Routes live in the URL's `#…`: `all`, `starred`, `s=<source uri>`,
 - **Add source**: a `freenet:` address, a FreeNames address or an `https:` URL
   into a chosen collection; autodiscovery for websites; following a collection
   by its share link. Without signing in, a source can still be opened.
-- **Collection page**: owner's Viso profile and badge, sources with their status,
+  A search box above the form is clover-search's `<clover-search>` element,
+  loaded from clover-search's web container on the same node
+  (`/v1/contract/web/933fps…/search.js`) and limited with its `types` attribute
+  to what can be followed: `feed website freebird river radica asocial`. Picking
+  a result takes the contract the doc lives in, `freenet:<contract>` (the SDK's
+  `contract`: a social post's Freebird, Radica or asocial feed or its River
+  room, not the app site its link opens): signed in, it fills the form; signed
+  out, it opens the source.
+- **Collection page**: owner's Viso profile and badge, sources with their status
+  (the owner can rename one: the entry's `title`; blank goes back to the feed's
+  own; a title a collection gives a source wins over the feed's everywhere),
   follows, Edit, "Make public…" with the irreversible confirmation (lists
   clearnet URLs, offers to drop follows of private collections), Delete, copy
   share link, Follow / Unfollow.
@@ -415,3 +425,7 @@ helper (§7) comes later, on request.
   collection carry-forward, delegate export, and pointer records.
 - 2026-12-08: with `key=v1` Viso's secret is also the app key (as Viso does it),
   the same on every node: found when the live Viso returned its own challenge.
+- 2026-12-08 (user request): the Add page embeds clover-search's search SDK,
+  filtered to the followable types. The script comes from clover-search's
+  contract at run time, so it changes when clover-search is redeployed; if it
+  can't load, the page says so and the form still works.

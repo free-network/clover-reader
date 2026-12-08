@@ -427,6 +427,24 @@ pub async fn add_source(cid: &[u8], uri: &str, title: Option<String>) -> Result<
     .await
 }
 
+/// Renames a source in collection `cid`; `None` (or blank) goes back to the feed's own title.
+pub async fn rename_source(cid: &[u8], uri: &str, title: Option<String>) -> Result<(), String> {
+    let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+    edit(cid, |c| {
+        if let Some(s) = c.sources.iter_mut().find(|s| s.uri == uri) {
+            s.title = title;
+        }
+    })
+    .await
+}
+
+/// The title a collection gives `uri` (the first loaded one that names it).
+pub fn given_title(uri: &str) -> Option<String> {
+    COLLS.read().values().filter_map(|c| c.open()).find_map(|c| {
+        c.sources.iter().find(|s| s.uri == uri).and_then(|s| s.title.clone()).filter(|t| !t.is_empty())
+    })
+}
+
 pub async fn remove_source(cid: &[u8], uri: &str) -> Result<(), String> {
     edit(cid, |c| c.sources.retain(|s| s.uri != uri)).await
 }

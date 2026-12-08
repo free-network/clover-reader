@@ -107,3 +107,6 @@ code { font-size: .9em; }
   .timeline.split { display: block; }
   .reader { border-left: 0; padding-left: 0; }
 }
+clover-search { margin: 8px 0 12px; --clover-search-accent: var(--accent); --clover-search-fg: var(--fg);
+  --clover-search-muted: var(--muted); --clover-search-bg: var(--panel); --clover-search-border: var(--line); }
+.rename { display: inline-flex; gap: 6px; }

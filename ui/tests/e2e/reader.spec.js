@@ -129,6 +129,23 @@ test.describe.serial('clover-reader on a local node', () => {
     await expect(app().locator('.item-row', { hasText: 'First post' })).toBeVisible();
   });
 
+  test('a source can be renamed, and back to its feed title', async () => {
+    await nav('Home').click();
+    const row = app().locator('.source-list li', { hasText: SITE });
+    await row.getByRole('button', { name: 'Rename' }).click();
+    await row.getByLabel('Source name').fill('My test blog');
+    await row.getByRole('button', { name: 'Save' }).click();
+    await expect(row.locator('a')).toHaveText('My test blog');
+    // the timeline names the source by it too
+    await go('all');
+    await expect(app().locator('.item-row', { hasText: 'First post' })).toContainText('My test blog');
+    await nav('Home').click();
+    await row.getByRole('button', { name: 'Rename' }).click();
+    await row.getByLabel('Source name').fill('');
+    await row.getByRole('button', { name: 'Save' }).click();
+    await expect(row.locator('a')).not.toHaveText('My test blog');
+  });
+
   test('a private collection is made public, one way', async () => {
     await go('all');
     await app().locator('.new-collection input[type=text]').fill('Tech news');
