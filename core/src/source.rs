@@ -6,6 +6,8 @@
 //! freenet:<name>/<rest>       FreeNames: `<rest>` starts with a sub-name if
 //!                             the zone has one by that label, else it is the path
 //! https://…, http://…         clearnet (fetched only by clover-reader-bridge, not built)
+//! http(s)://<host>/v1/contract/web/<contract>/<path>, /v1/contract/web/…
+//!                             a node's gateway: read as freenet:<contract>/<path>
 //! ```
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -32,9 +34,28 @@ fn split(rest: &str) -> (&str, Option<String>) {
     }
 }
 
+/// A link into some node's web gateway (`http(s)://<host>/v1/contract/web/<id>/…`,
+/// or the path alone): the host is just the node it was copied from, so it is
+/// the Freenet contract, read through the reader's own node.
+fn gateway(uri: &str) -> Option<Source> {
+    let lower = uri.to_ascii_lowercase();
+    let path = if lower.starts_with("https://") || lower.starts_with("http://") {
+        let after = &uri[uri.find("://")? + 3..];
+        &after[after.find('/')?..]
+    } else {
+        uri
+    };
+    let rest = ["/v1/contract/web/", "/v2/contract/web/"].iter().find_map(|p| path.strip_prefix(p))?;
+    let (contract, path) = split(rest);
+    is_contract_id(contract).then(|| Source::Freenet { contract: contract.to_owned(), path })
+}
+
 impl Source {
     pub fn parse(uri: &str) -> Result<Source, String> {
         let uri = uri.trim();
+        if let Some(s) = gateway(uri) {
+            return Ok(s);
+        }
         let lower = uri.to_ascii_lowercase();
         if lower.starts_with("https://") || lower.starts_with("http://") {
             if uri.len() > 2048 || uri.contains(char::is_whitespace) {
@@ -111,5 +132,24 @@ mod tests {
             assert!(Source::parse(bad).is_err(), "{bad}");
         }
         assert!(Source::parse("https://e.com/x").unwrap().is_clearnet());
+    }
+
+    #[test]
+    fn gateway_links_are_freenet_sources() {
+        let want = Source::Freenet { contract: ID.into(), path: Some("index.xml".into()) };
+        for uri in [
+            format!("http://127.0.0.1:7509/v1/contract/web/{ID}/index.xml"),
+            format!("https://gw.example/v1/contract/web/{ID}/index.xml?x=1#y"),
+            format!("/v1/contract/web/{ID}/index.xml"),
+            format!("  http://localhost:50509/v2/contract/web/{ID}/index.xml "),
+        ] {
+            assert_eq!(Source::parse(&uri).unwrap(), want, "{uri}");
+        }
+        assert_eq!(
+            Source::parse(&format!("http://127.0.0.1:7509/v1/contract/web/{ID}/")).unwrap(),
+            Source::Freenet { contract: ID.into(), path: None }
+        );
+        // not a contract id: an ordinary web address
+        assert!(Source::parse("https://e.com/v1/contract/web/nope/feed.xml").unwrap().is_clearnet());
     }
 }

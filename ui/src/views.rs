@@ -725,6 +725,7 @@ fn AddSourceForm(into: Option<Vec<u8>>) -> Element {
             match (&parsed, uri().is_empty()) {
                 (_, true) => rsx! {},
                 (Ok(s), _) if s.is_clearnet() => rsx! { p { class: "hint", "A clearnet feed: it is kept in the collection but not fetched (the clearnet helper isn't built yet)." } },
+                (Ok(s), _) if s.uri() != uri().trim() => rsx! { p { class: "hint", "Will be added as " code { "{s.uri()}" } } },
                 (Ok(_), _) => rsx! {},
                 (Err(e), _) => rsx! { p { class: "hint", "{e}" } },
             }

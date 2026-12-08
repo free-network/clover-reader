@@ -129,10 +129,12 @@ test.describe.serial('clover-reader on a local node', () => {
     await app().locator('.new-collection input').fill('Tech news');
     await app().locator('.new-collection').getByRole('button', { name: 'Create' }).click();
     await expect(nav('🔒 Tech news')).toBeVisible();
-    const form = app().locator('.collection .add-source');
-    await form.locator('input').first().fill(`freenet:${SITE}/feed.xml`);
+    const form = app().locator('.collection .add-source').first();
+    // pasted from a browser: a node gateway URL becomes a freenet: source
+    await form.locator('input').first().fill(`${new URL(APP_URL).origin}/v1/contract/web/${SITE}/feed.xml`);
+    await expect(form).toContainText(`Will be added as freenet:${SITE}/feed.xml`);
     await form.getByRole('button', { name: 'Add' }).click();
-    await expect(app().locator('.source-list')).toContainText('feed.xml');
+    await expect(app().locator('.source-list')).toContainText(`freenet:${SITE}/feed.xml`);
 
     await app().getByRole('button', { name: 'Make public…' }).click();
     await expect(app().getByText("This can't be undone.")).toBeVisible();

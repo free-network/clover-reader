@@ -47,6 +47,10 @@ freenet:<name>/<path>       FreeNames, resolved with clover_extract::freenames
 https://…                   clearnet: stored and listed, but fetched only by clover-reader-bridge (§7)
 ```
 
+A node gateway URL (`http(s)://<host>/v1/contract/web/<contract>/<path>`, or the
+path alone), as copied from a browser, is stored as `freenet:<contract>/<path>`:
+the host is only the node it was copied from.
+
 The UI GETs a Freenet source together with its code and classifies it with
 `clover_extract::classify`. What happens next depends on the kind:
 
