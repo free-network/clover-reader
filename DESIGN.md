@@ -340,7 +340,8 @@ Routes live in the URL's `#…`: `all`, `starred`, `s=<source uri>`,
 
 - **Header**: "Sign in with Viso", then the persona's name and avatar, and Account.
 - **Sidebar**: All items and Starred with unread counts, your collections
-  (🔒 private, 🌐 public), a "New collection" field, and followed collections.
+  (🔒 private, 🌐 public), a "New collection" field with a "Public" checkbox
+  (a public collection is listed in index at once), and followed collections.
 - **Timeline and reader**: sorted as in §4, each date labelled ("seen",
   "page date", "updated", "edited"); mark all read; star; the reader shows the
   text, attachments, the original link and native-app reply threads.

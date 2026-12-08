@@ -374,13 +374,17 @@ pub async fn ensure_home() {
     }
 }
 
-/// A new private collection, listed in home. Returns its reference.
-pub async fn create(title: &str) -> Result<String, String> {
+/// A new collection, listed in home, and in index if public. Returns its reference.
+pub async fn create(title: &str, public: bool) -> Result<String, String> {
     let cid: [u8; 16] = util::random();
+    let id = id_of(&my_params(&cid).ok_or("sign in first")?);
     let content = Collection { v: 1, title: title.trim().to_owned(), ..Default::default() };
-    write(&cid, PRIVATE, content).await?;
+    write(&cid, if public { PUBLIC } else { PRIVATE }, content).await?;
     edit(HOME, |h| h.own.push(util::hex(&cid))).await?;
-    Ok(id_of(&my_params(&cid).ok_or("sign in first")?))
+    if public {
+        edit(INDEX, |i| i.follows.push(id.clone())).await?;
+    }
+    Ok(id)
 }
 
 /// Makes the user's collection `cid` public, for good, and lists it in index.

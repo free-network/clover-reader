@@ -229,6 +229,7 @@ fn Sidebar(route: Route) -> Element {
     let all = uris_of(&store::my_roots());
     let all_unread = unread(&all);
     let mut new_title = use_signal(String::new);
+    let mut new_public = use_signal(|| false);
     let link = |r: Route, label: String, extra: Option<String>| {
         let class = if r == route { "nav active" } else { "nav" };
         rsx! {
@@ -261,20 +262,25 @@ fn Sidebar(route: Route) -> Element {
                     class: "new-collection",
                     onsubmit: move |e: FormEvent| {
                         e.prevent_default();
-                        let t = new_title();
+                        let (t, public) = (new_title(), new_public());
                         if t.trim().is_empty() {
                             return;
                         }
                         new_title.set(String::new());
+                        new_public.set(false);
                         spawn_forever(async move {
-                            match store::create(&t).await {
+                            match store::create(&t, public).await {
                                 Ok(id) => go(&Route::Collection(id)),
                                 Err(e) => problem(e),
                             }
                         });
                     },
-                    input { r#type: "text", placeholder: "New collection", value: "{new_title}", oninput: move |e| new_title.set(e.value()) }
+                    input { r#type: "text", placeholder: "New collection", "aria-label": "New collection", value: "{new_title}", oninput: move |e| new_title.set(e.value()) }
                     button { r#type: "submit", "Create" }
+                    label { title: "Anyone can read and follow it, and it can't be made private later",
+                        input { r#type: "checkbox", checked: new_public(), onchange: move |e| new_public.set(e.checked()) }
+                        " Public (can't be made private later)"
+                    }
                 }
                 if let Some(h) = home.as_ref().filter(|h| !h.follows.is_empty()) {
                     h3 { "Following" }

@@ -126,7 +126,7 @@ test.describe.serial('clover-reader on a local node', () => {
 
   test('a private collection is made public, one way', async () => {
     await go('all');
-    await app().locator('.new-collection input').fill('Tech news');
+    await app().locator('.new-collection input[type=text]').fill('Tech news');
     await app().locator('.new-collection').getByRole('button', { name: 'Create' }).click();
     await expect(nav('🔒 Tech news')).toBeVisible();
     const form = app().locator('.collection .add-source').first();
@@ -144,6 +144,17 @@ test.describe.serial('clover-reader on a local node', () => {
 
     await go(`p=${persona}`);
     await expect(app().locator('.follow-list')).toContainText('Tech news');
+  });
+
+  test('a collection created public is public and on the persona page', async () => {
+    await go('all');
+    await app().locator('.new-collection input[type=text]').fill('Open notes');
+    await app().locator('.new-collection').getByLabel("Public (can't be made private later)").check();
+    await app().locator('.new-collection').getByRole('button', { name: 'Create' }).click();
+    await expect(nav('🌐 Open notes')).toBeVisible();
+    await expect(app().getByRole('button', { name: 'Make public…' })).toHaveCount(0);
+    await go(`p=${persona}`);
+    await expect(app().locator('.follow-list')).toContainText('Open notes');
   });
 
   test('after a reload: sign-in, collections and stars persist', async () => {
