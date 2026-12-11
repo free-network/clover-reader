@@ -20,7 +20,7 @@ blake3.workspace = true
 # 0.7.10, wasm-bindgen-cli 0.2.118): dx refuses another version.
 dioxus = { version = "=0.7.10", features = ["web"] }
 # Feed, page and native app extraction (DESIGN.md §4), shared with clover-search.
-clover-extract = { git = "https://github.com/free-network/clover-search", rev = "ae7f178c4d7122dd7134185385c14715287b98a3" }
+clover-extract = { git = "https://github.com/free-network/clover-search", rev = "209be8e0ed5f0046e1d7f51eccf660ab14672976" }
 freenet-stdlib = { workspace = true, features = ["net"] }
 # Pointer floors for clover-extract, and carrying collections forward from
 # predecessor contracts (DESIGN.md §5 "Upgrades").
